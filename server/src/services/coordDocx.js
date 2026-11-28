@@ -183,14 +183,15 @@ function weekBlocks(record, size, assets, first) {
     const signing = Boolean(record.attendeeSignatures?.length);
     for (let i = 0; i < names.length; i += per) {
         // Five or more people with signatures: a borderless row of cells, the name with the signature under it.
-        if (signing && per > 4) {
+        // People who sign: a borderless row of cells, each name centred with its signature line right under it.
+        if (signing) {
             const colW = Math.floor((TABLE_W - 440) / per);
             attendeeLines.push(new Table({ width: { size: colW * per, type: WidthType.DXA }, columnWidths: Array(per).fill(colW), indent: { size: 300, type: WidthType.DXA }, borders: { ...NO_BORDERS, insideHorizontal: NONE, insideVertical: NONE }, rows: [new TableRow({ children: Array.from({ length: per }, (_, j) => {
                 const name = names[i + j];
                 const sig = record.attendeeSignatures[i + j];
-                const pic = sig?.image ? image(sig.image, Math.round(colW / 20) - 16, 22) : null;
-                return new TableCell({ borders: NO_BORDERS, width: { size: colW, type: WidthType.DXA }, margins: { left: 40, right: 80 }, children: name === undefined ? [new Paragraph({ children: [] })] : [
-                    new Paragraph({ spacing: lineSpacing(size), children: leadRun(attendeeLabel(i + j + 1, name), size) }),
+                const pic = sig?.image ? image(sig.image, Math.round(colW * 0.84 / 20) - 8, 22) : null;
+                return new TableCell({ borders: NO_BORDERS, width: { size: colW, type: WidthType.DXA }, margins: { left: Math.round(colW * 0.08), right: Math.round(colW * 0.08) }, children: name === undefined ? [new Paragraph({ children: [] })] : [
+                    new Paragraph({ alignment: AlignmentType.CENTER, spacing: lineSpacing(size), children: leadRun(attendeeLabel(i + j + 1, name), size) }),
                     new Paragraph({ alignment: AlignmentType.CENTER, spacing: { before: 20, after: 20 }, border: { bottom: { style: BorderStyle.SINGLE, size: 4, color: "9CA3AF", space: 1 } }, children: pic ? [pic] : [new TextRun({ text: " ", font: FONT, size: 30 })] }),
                 ] });
             }) })] }));

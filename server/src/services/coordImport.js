@@ -143,7 +143,10 @@ const URDU_DIGITS = (t) => String(t || "").replace(/[۰-۹]/g, (d) => String("۰
 function tableRows(tblXml) {
     const rows = [];
     for (const tr of children(tblXml, "w:tr")) {
-        const nested = children(tr, "w:tc").flatMap((tc) => children(tc.replace(/^<w:tc[ >]/, "<x ").replace(/<\/w:tc>$/, ""), "w:tbl"));
+        // Only a nested day grid (with its column headings) is lifted out; a small nested table such as the
+        // attendee names with their signature lines stays part of its row's text.
+        const nested = children(tr, "w:tc").flatMap((tc) => children(tc.replace(/^<w:tc[ >]/, "<x ").replace(/<\/w:tc>$/, ""), "w:tbl"))
+            .filter((table) => /methodolog|sub[\s-]*topic|ذیلی\s*موضوع|طریق/i.test(decode(table.replace(/<[^>]+>/g, " "))));
         if (nested.length) { for (const table of nested) rows.push(...tableRows(table)); continue; }
         rows.push(children(tr, "w:tc"));
     }

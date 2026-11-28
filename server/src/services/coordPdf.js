@@ -160,9 +160,10 @@ function plan(doc, record, size) {
     const per = perLine(names.length);
     // Up to four people: the signature sits beside each name. Five or more: under each name, so the
     // whole list still fits on one line.
-    const stacked = signing && per > 4;
+    // People who sign: the name, centred, with the signature line right under it.
+    const stacked = signing;
     const nameW = signing && !stacked ? ATTENDEE_W(width, per) * NAME_SHARE : ATTENDEE_W(width, per);
-    const attendees = names.map((name, i) => block([{ list: "", align: "left", runs: [{ t: rtl ? `${i + 1}۔ ` : `${i + 1}. ` }, ...(name ? [{ t: rtl && name === "Section Head" ? L.sectionHead : name }] : [])] }], nameW));
+    const attendees = names.map((name, i) => block([{ list: "", align: stacked ? "center" : "left", runs: [{ t: rtl ? `${i + 1}۔ ` : `${i + 1}. ` }, ...(name ? [{ t: rtl && name === "Section Head" ? L.sectionHead : name }] : [])] }], nameW));
     const attendeeRows = [];
     for (let i = 0; i < attendees.length; i += per) attendeeRows.push(stacked ? Math.max(...attendees.slice(i, i + per).map((a) => a.h - PAD.y * 2)) + size * SIGN_LINES : Math.max(signing ? size * SIGN_LINES : 0, ...attendees.slice(i, i + per).map((a) => a.h - PAD.y * 2)));
     const attendeesH = attendeeRows.reduce((a, b) => a + b, 0) + PAD.y * 2;
@@ -364,10 +365,10 @@ function drawWeekPage(doc, record, assets) {
             const index = row * per + i;
             if (!record.attendeeSignatures?.length) return drawLines(doc, a.lines, colX, rowY, colW - PAD.x * 2, size);
             const textH = a.h - PAD.y * 2;
-            const stacked = per > 4;
+            const stacked = true;
             if (stacked) drawLines(doc, a.lines, colX, rowY, colW - PAD.x, size);
             else drawLines(doc, a.lines, colX, rowY + Math.max(0, h - textH), colW * NAME_SHARE - PAD.x, size);
-            const sx = stacked ? colX + 8 : colX + colW * NAME_SHARE, sw = stacked ? colW - PAD.x * 2 - 16 : colW * (1 - NAME_SHARE) - PAD.x * 2;
+            const sw = Math.min(colW - PAD.x * 2 - 16, size * 11), sx = colX + (colW - PAD.x - sw) / 2;
             doc.save().lineWidth(0.4).strokeColor("#9ca3af").moveTo(sx, rowY + h).lineTo(sx + sw, rowY + h).stroke().restore();
             const sig = record.attendeeSignatures[index];
             const top = stacked ? rowY + h - size * SIGN_LINES : rowY;

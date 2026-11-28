@@ -610,3 +610,9 @@ html.dark .coord-classpick.is-on { background: color-mix(in srgb, var(--brand-pr
 .coord-terms .is-on { background: #fff; color: var(--brand-primary-dark, #4c1d95); box-shadow: 0 2px 8px rgb(0 0 0 / .12); }
 .coord-terms .is-off { opacity: .55; cursor: default; }
 .coord-terms button { border: 1px dashed rgb(255 255 255 / .55); }
+
+/* Attendees: each person's signature sits right under their name, centred on it (English and Urdu). */
+.cr-attendees.is-signing { padding-left: 0; padding-inline-start: 24px; gap: 4px 12px; }
+.cr-attendees.is-signing .cr-att { flex-direction: column; align-items: center; justify-content: flex-end; gap: 2px; min-height: 0; }
+.cr-attendees.is-signing .cr-att-name { flex: none; max-width: 100%; text-align: center; white-space: normal; overflow-wrap: anywhere; }
+.cr-attendees.is-signing .cr-att-line { flex: none; align-self: center; width: 86%; max-width: 11em; min-height: 2.2em; margin: 0; }
