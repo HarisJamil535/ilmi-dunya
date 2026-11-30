@@ -289,6 +289,61 @@ function parseTable(tblXml, lists, before) {
     return { cells: clean, week: weekNumber, notes: notes.filter((n) => !/assess/i.test(n)).slice(0, 10) };
 }
 
+// "Daily Lesson Plan" forms: one table per lesson (Week / Subject / Class / Period / Topic / SLO / Material and
+// Resources / Methodology / AFL Strategies / Assignments). The lessons of one week are the week's days in order
+// (the first lesson is Monday, the next Tuesday...); a sixth lesson is added under Friday.
+const isLessonTable = (text) => /developed by/i.test(text) && /\bSLO\s*:/i.test(text);
+function addLesson(record, tblXml, lists) {
+    const rows = tableRows(tblXml).map((tcs) => tcs.flatMap((tc) => cellParagraphs(tc, lists)));
+    const textRow = (all) => textOf(all);
+    const lesson = { period: "", topic: "", slo: [], resources: [], methods: [], afl: [], work: [], extra: [] };
+    for (const all of rows) {
+        const text = textRow(all);
+        let m;
+        if ((m = /^week\s*:\s*(\d+)/i.exec(text))) record.week = Number(m[1]);
+        else if (/^subject\s*:/i.test(text)) {
+            record.subject = /subject\s*:\s*(.*?)(?=\s+class\s*:|$)/i.exec(text)?.[1]?.trim() || record.subject;
+            record.className = /class\s*:\s*(.*)$/i.exec(text)?.[1]?.trim() || record.className;
+        } else if (/^period\s*:/i.test(text)) {
+            lesson.period = /period\s*:\s*(.*?)(?=\s+topic\s*:|$)/i.exec(text)?.[1]?.trim() || "";
+            lesson.topic = /topic\s*:\s*(.*)$/i.exec(text)?.[1]?.trim() || "";
+        } else if (/^slo\s*:/i.test(text)) lesson.slo = afterLabel(all, /slo\s*:\s*/i);
+        else if (/^material/i.test(text)) lesson.resources = afterLabel(all, /material[^:]*:\s*/i);
+        else if (/^methodology/i.test(text)) lesson.methods = afterLabel(all, /methodology\s*:\s*/i);
+        else if (/^afl/i.test(text)) lesson.afl = afterLabel(all, /afl[^:]*:\s*/i);
+        else if (/^assignments?/i.test(text)) lesson.work = afterLabel(all, /assignments?[^:]*:\s*/i);
+        else if (/differentiated instructions\s*:/i.test(text)) lesson.extra = afterLabel(all, /differentiated instructions\s*:\s*/i);
+    }
+    const text = (value) => [{ list: "", align: "left", runs: [{ t: value }] }];
+    const index = record.lessons++;
+    const day = DAYS[Math.min(index, DAYS.length - 1)][0];
+    if (index >= DAYS.length) record.notes.push(`Lesson ${index + 1} was added under Friday`);
+    const put = (key, paragraphs) => { if (paragraphs.length) record.cells[`${day}.${key}`] = (record.cells[`${day}.${key}`] || []).concat(paragraphs); };
+    if (lesson.period) put("period", text(`Period ${lesson.period.replace(/^period\s*/i, "")}`));
+    put("subTopics", [...(lesson.topic ? text(lesson.topic) : []), ...(lesson.slo.length ? [{ list: "", align: "left", runs: [{ t: "SLO: ", b: true }, ...(lesson.slo[0]?.runs || [])] }, ...lesson.slo.slice(1)] : [])]);
+    put("methods", lesson.methods);
+    put("resources", lesson.resources);
+    put("afl", lesson.afl);
+    put("work", lesson.work);
+    if (lesson.topic) record.topics.push(lesson.topic);
+    const count = Number(/^\s*(\d+)/.exec(lesson.period.replace(/^period\s*/i, ""))?.[1]);
+    if (count) record.periodCount += count;
+    for (const p of lesson.extra) if (textOf([p])) record.extra.push({ ...p, list: "ul" });
+}
+function finishLessons(record) {
+    const text = (value) => [{ list: "", align: "left", runs: [{ t: value }] }];
+    const c = record.cells;
+    if (record.subject) c.subject = text(record.subject);
+    if (record.className) c.className = text(record.className);
+    if (record.week) c.week = text(String(record.week));
+    if (record.topics.length) c.topic = text([...new Set(record.topics)].join("; "));
+    if (record.periodCount) c.periods = text(String(record.periodCount));
+    if (record.extra.length) c.extraHelp = record.extra;
+    const clean = {};
+    for (const [key, value] of Object.entries(c)) clean[key] = normalise(value);
+    return clean;
+}
+
 // The body's top-level paragraphs and tables, in document order.
 function topLevel(body) {
     const out = [];
@@ -320,6 +375,17 @@ async function readCoordinationDocx(buffer) {
     for (const element of topLevel(body)) {
         if (element.startsWith("<w:tbl")) {
             const text = textOf(cellParagraphs(element, lists));
+            if (isLessonTable(text)) {
+                const number = Number(/week\s*:\s*(\d+)/i.exec(text)?.[1]) || null;
+                let record = weeks[weeks.length - 1];
+                if (!record?.lessons || (number && record.week !== number)) {
+                    record = { lessons: 0, cells: {}, week: number, notes: [], topics: [], periodCount: 0, extra: [], subject: "", className: "" };
+                    weeks.push(record);
+                }
+                addLesson(record, element, lists);
+                textBefore = "";
+                continue;
+            }
             if (!/monday|methodolog|sub[\s-]*topic|period wise|ذیلی\s*موضوعات|طریقہ\s*ہائے\s*تدریس/i.test(text)) {
                 // A small table above the record (the Urdu form's Week / Class / Sections line): keep its cells.
                 const cellsText = children(element, "w:tr").flatMap((tr) => children(tr, "w:tc").map((tc) => textOf(cellParagraphs(tc, lists))));
@@ -335,12 +401,14 @@ async function readCoordinationDocx(buffer) {
         const head = /(?:section head|sh sign)\s*:?\s*(.*)$/i.exec(text)?.[1]?.replace(/_+/g, "").trim();
         if ((coordinator || head) && weeks.length && !/week\s*:/i.test(text)) {
             const target = weeks[weeks.length - 1].cells;
-            if (coordinator) target.coordinatorName = normalise([{ runs: [{ t: coordinator }] }]);
-            if (head) target.sectionHeadName = normalise([{ runs: [{ t: head }] }]);
+            const noDate = (name) => name.replace(/\s*sign\s*\/\s*name\s*&?\s*date\s*:?\s*$/i, "").replace(/\s*\d{0,2}\s*\/\s*\d{0,2}\s*\/\s*\d{2,4}\s*$/, "").replace(/^sign\s*\/\s*name\s*&?\s*date\s*:\s*/i, "").trim();
+            if (coordinator && noDate(coordinator)) target.coordinatorName = normalise([{ runs: [{ t: noDate(coordinator) }] }]);
+            if (head && noDate(head)) target.sectionHeadName = normalise([{ runs: [{ t: noDate(head) }] }]);
             continue;
         }
         textBefore += ` ${text}`;
     }
+    for (const record of weeks) if (record.lessons) { record.cells = { ...finishLessons(record), ...Object.fromEntries(Object.entries(record.cells).filter(([k]) => /Name$/.test(k))) }; record.notes = record.notes.slice(0, 10); delete record.topics; }
     if (!weeks.length) throw Object.assign(new Error("No coordination record table was found in this Word file. Use the weekly record format."), { status: 400 });
     return weeks;
 }
