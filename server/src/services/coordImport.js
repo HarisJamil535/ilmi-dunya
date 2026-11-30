@@ -116,12 +116,12 @@ const singleLine = (paragraphs) => [{ list: "", align: "left", runs: [{ t: textO
 
 const COLUMN_RULES = [
     // Urdu forms (Urdu, Islamiyat, Tarjuma-tul-Quran)
-    [/ذیلی\s*موضوع/, "subTopics"],
+    [/ذیلی\s*موضوع|عنوان/, "subTopics"],
     [/دن|پیریڈ/, "period"],
-    [/طریق/, "methods"],
-    [/وسائل/, "resources"],
-    [/حکمت/, "afl"],
-    [/کلاس\s*ورک|ہوم\s*ورک|اسائنمنٹ|پراجیکٹ/, "work"],
+    [/طر\s*یق/, "methods"],
+    [/وسائل|معاونات|ڈیجیٹل/, "resources"],
+    [/حکمت|جانچ/, "afl"],
+    [/کلاس\s*ورک|ہوم\s*ورک|اسائنمنٹ|پراجیکٹ|جماعت\s*کا\s*کام|گھر\s*کا\s*کام/, "work"],
     [/period\s*wise|break-?\s*up/i, "subTopics"],
     [/day|period/i, "period"],
     [/sub[\s-]*topic|topic/i, "subTopics"],
@@ -172,28 +172,32 @@ function parseTable(tblXml, lists, before) {
             continue;
         }
         if (/مضمون\s*:/.test(rowText)) {
-            cells.subject = singleLine(beforeLabel(afterLabel(all, /مضمون\s*:/), /ہفتہ وار\s*پیریڈز|موضوع\s*:/));
-            cells.topic = afterLabel(all, /موضوع\s*:/);
-            cells.periods = singleLine(beforeLabel(afterLabel(all, /پیریڈز\s*:?/), /موضوع\s*:/));
+            // "مضمون: …  موضوع/عنوان: …" (some forms say عنوان, and have no periods count)
+            const TOPIC = /(?:موضوع|عنوان)\s*:/;
+            cells.subject = singleLine(beforeLabel(afterLabel(all, /مضمون\s*:/), /ہفتہ وار\s*پیریڈز|(?:موضوع|عنوان)\s*:/));
+            cells.topic = afterLabel(all, TOPIC);
+            cells.periods = singleLine(beforeLabel(afterLabel(all, /پیریڈز\s*:?/), TOPIC));
             continue;
         }
-        if (/گزشتہ\s*ہفتے|آگے آنے والے/.test(rowText)) { const after = afterLabel(all, /\(اگر کوئی ہوں\)\s*:?/); cells.broughtForward = after.length ? after : afterLabel(all, /موضوعات\s*:?/); continue; }
-        if (/اضافی\s*معاونت/.test(rowText)) { const after = afterLabel(all, /عملیاں\s*:/); cells.extraHelp = after.length ? after : afterLabel(all, /متقاضی طلبہ کے لیے\s*:?/); continue; }
-        if (/ذمہ\s*دار\s*استاد|شرکاء/.test(rowText)) {
-            if (/ذمہ\s*دار\s*استاد/.test(rowText)) cells.teacher = singleLine(beforeLabel(afterLabel(all, /استاد\s*:?/), /رابطہ اجلاس|شرکاء/));
-            if (/شرکاء/.test(rowText)) {
-                // "1۔شاہد طارق | 2۔ ذکیہ عطا | 3۔ سیکشن ہیڈ | 4۔"
-                const list = URDU_DIGITS(rowText.slice(rowText.search(/شرکاء/) + 5)).replace(/\s*\|\s*/g, " ");
-                for (const m of list.matchAll(/(?:^|\s)([1-4])\s*[.)۔-]\s*(.*?)(?=\s+[1-4]\s*[.)۔-]|$)/g)) {
+        if (/گزشتہ\s*ہفتے|پچھلے\s*ہفتے|آگے آنے والے/.test(rowText)) { let after = afterLabel(all, /\(اگر کوئی ہوں\)\s*:?/); if (!after.length) after = afterLabel(all, /منصوبہ\s*\)\s*:?/); cells.broughtForward = after.length ? after : afterLabel(all, /موضوعات\s*:?/); continue; }
+        if (/اضافی\s*معاونت|خصوصی\s*توجہ\s*طلب/.test(rowText)) { let after = afterLabel(all, /عملیاں\s*:/); if (!after.length) after = afterLabel(all, /اقدامات\s*:/); cells.extraHelp = after.length ? after : afterLabel(all, /متقاضی طلبہ کے لیے\s*:?/); continue; }
+        if (/ذمہ\s*دار\s*(?:استاد|معلم)|شرکاء|شامل\s*اساتذہ/.test(rowText)) {
+            if (/ذمہ\s*دار\s*(?:استاد|معلم)/.test(rowText)) cells.teacher = singleLine(beforeLabel(afterLabel(all, /(?:استاد|معلمہ|معلم)\s*:/), /رابطہ اجلاس|مشاورتی|شرکاء|شامل\s*اساتذہ/));
+            if (/شرکاء|شامل\s*اساتذہ/.test(rowText)) {
+                // "1۔شاہد طارق | 2۔ ذکیہ عطا | 3۔ سیکشن ہیڈ | 4۔"  or  "1:عالیہ اسد2:حسن رضا"
+                const list = URDU_DIGITS(rowText.slice(rowText.search(/شرکاء|اساتذہ\s*:/) + 5)).replace(/\s*\|\s*/g, " ");
+                for (const m of list.matchAll(/([1-4])\s*[.)۔:\-]\s*(.*?)(?=[1-4]\s*[.)۔:\-]|$)/g)) {
                     const name = m[2].replace(/_+/g, "").replace(/^[:\s]+/, "").trim();
                     if (name) cells[`attendee${m[1]}`] = singleLine([{ runs: [{ t: name }] }]);
                 }
             }
             continue;
         }
-        if (/جمع کرانے کی تاریخ|تقسیم کرنے کی تاریخ/.test(rowText)) {
-            if (/جمع کرانے کی تاریخ/.test(rowText)) cells.submitDate = singleLine(beforeLabel(afterLabel(all, /جمع کرانے کی تاریخ\s*:?/), /حتمی\s*سبق|تقسیم کرنے/));
-            if (/تقسیم کرنے کی تاریخ/.test(rowText)) cells.distributeDate = singleLine(afterLabel(all, /تقسیم کرنے کی تاریخ\s*:?/));
+        // (some forms break these words with a space: "تا ریخ", "کر وانے")
+        const SUBMIT = /جمع\s*کر\s*(?:ا|وا)\s*نے\s*کی\s*تا\s*ریخ\s*:?/, DISTRIBUTE = /تقسیم\s*کرنے\s*کی\s*تا\s*ریخ\s*:?/;
+        if (SUBMIT.test(rowText) || DISTRIBUTE.test(rowText)) {
+            if (SUBMIT.test(rowText)) cells.submitDate = singleLine(beforeLabel(afterLabel(all, SUBMIT), /حتمی\s*سبق|تقسیم\s*کرنے/));
+            if (DISTRIBUTE.test(rowText)) cells.distributeDate = singleLine(afterLabel(all, DISTRIBUTE));
             continue;
         }
         if (/دستخط/.test(rowText) && !columnMap) continue;
@@ -235,8 +239,9 @@ function parseTable(tblXml, lists, before) {
             const filled = positioned.filter((c, i) => c && columnMap[i] && textOf(c.paragraphs)).length;
             if (!day) {
                 if (filled < 2) { if (rowText.trim()) notes.push(rowText.slice(0, 200)); continue; }
-                if (nextDay >= DAYS.length) { notes.push(`Extra row not imported: ${rowText.slice(0, 120)}`); continue; }
-                day = DAYS[nextDay][0];
+                // A sixth lesson row: a week has only Monday to Friday, so it is added under Friday's text.
+                if (nextDay >= DAYS.length) notes.push(`Extra lesson row added under Friday: ${rowText.slice(0, 80)}`);
+                day = DAYS[Math.min(nextDay, DAYS.length - 1)][0];
             }
             nextDay = DAYS.findIndex(([key]) => key === day) + 1;
             positioned.forEach((c, i) => {
@@ -266,10 +271,10 @@ function parseTable(tblXml, lists, before) {
     if (/[\u0600-\u06FF]/.test(before)) {
         weekNumber = null;
         // A single line "ہفتہ: … جماعت: … سیکشنز کی تعداد: …" (as this app writes it) is split at its labels.
-        const parts = (before.includes("¦") ? before : before.replace(/(جماعت\s*:|سیکشنز کی تعداد\s*:)/g, "¦$1")).split("¦");
+        const parts = (before.includes("¦") ? before : before.replace(/(جماعت\s*:|سیکشنز?\s*کی\s*تعداد\s*:)/g, "¦$1")).split("¦");
         for (const part of parts.map((t) => t.replace(/\s+/g, " ").trim()).filter(Boolean)) {
             if (/جماعت\s*:/.test(part)) { const v = part.replace(/^.*?جماعت\s*:\s*/, "").replace(/_+/g, "").trim(); if (v) cells.className = [{ list: "", align: "left", runs: [{ t: v }] }]; continue; }
-            if (/سیکشن/.test(part)) { const v = URDU_DIGITS(part).match(/\d+/)?.[0]; if (v) cells.sections = [{ list: "", align: "left", runs: [{ t: v }] }]; continue; }
+            if (/سیکشنز?\s*کی\s*تعداد/.test(part)) { const v = URDU_DIGITS(part).match(/\d+/)?.[0]; if (v) cells.sections = [{ list: "", align: "left", runs: [{ t: v }] }]; continue; }
             if (/ہفتہ\s*:|تا|نومبر|دسمبر|جنوری|فروری|مارچ|اپریل|مئی|جون|جولائی|اگست|ستمبر|اکتوبر|پہلا|دوسرا|تیسرا|چوتھا/.test(part)) {
                 const v = part.replace(/^.*?ہفتہ\s*:\s*/, "").replace(/_+/g, "").trim();
                 if (v) cells.week = [{ list: "", align: "left", runs: [{ t: v }] }];

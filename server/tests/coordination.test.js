@@ -214,3 +214,36 @@ test("Word import: a day grid nested inside the outer table, 'Topics:', 'Period 
     assert.deepEqual(["attendee1", "attendee2", "attendee3"].map(text), ["Section Head", "Ms Javeria", "Ms Snober"]);
     assert.equal(text("coordinatorName"), "Ms Mussarat khan");
 });
+
+test("Word import: an Urdu form with no day column, عنوان, پچھلے ہفتے and خصوصی توجہ headings", async () => {
+    const JSZip = require("jszip");
+    const p = (text) => `<w:p><w:r><w:t xml:space="preserve">${text}</w:t></w:r></w:p>`;
+    const row = (...cells) => `<w:tr>${cells.map((c) => `<w:tc>${p(c)}</w:tc>`).join("")}</w:tr>`;
+    const body = p("ہفتہ وار کو آرڈینیشن میٹنگ کا ریکارڈ (میعاد دوم) ہفتہ : دوسرا جماعت: نہم سیکشن کی تعداد: 6") + `<w:tbl>${[
+        row("مضمون : اسلامیات عنوان: باب ششم"),
+        row("پچھلے ہفتے کروائے گئے کام کا جائزہ(نامکمل ہونے کی صورت میں تکمیل کا منصوبہ) : مکمل"),
+        row("تعلم کی جانچ کی حکمتِ عملی", "جماعت کا کام/گھر کا کام", "تدریسی معاونات / ڈیجیٹل مواد", "طر یقہ ہائے تدریس", "ذیلی موضوعات/ عنوان"),
+        row("کوئز", "سرگرمی اول", "درسی کتاب", "وضاحت", "صحابیات"),
+        row("مباحثہ", "سرگرمی دوم", "چارٹ", "گروہی کام", "مشاہیر"),
+        row("خصوصی توجہ طلب طلبہ کے لیے اقدامات : سوالات پوچھے جائیں"),
+        row("سبقی خاکہ بنا نے کی ذمہ دار معلم/معلمہ : حسن رضا مشاورتی اجلاس میں شامل اساتذہ : 1:عالیہ اسد2:حسن رضا"),
+        row("سیکشن ہیڈ کو سبقی خاکہ جمع کر وانے کی تا ریخ :۱۲ نومبر حتمی سبقی خاکہ اساتذہ میں تقسیم کرنے کی تا ریخ :۱۳ نومبر"),
+    ].join("")}</w:tbl>`;
+    const zip = new JSZip();
+    zip.file("word/document.xml", `<?xml version="1.0"?><w:document xmlns:w="w"><w:body>${body}</w:body></w:document>`);
+    const [week] = await readCoordinationDocx(await zip.generateAsync({ type: "nodebuffer" }));
+    const text = (key) => plainText(week.cells[key] || []).replace(/\s+/g, " ").trim();
+    assert.equal(week.week, 2, "دوسرا is week 2");
+    assert.equal(text("className"), "نہم");
+    assert.equal(text("sections"), "6");
+    assert.equal(text("subject"), "اسلامیات");
+    assert.equal(text("topic"), "باب ششم");
+    assert.equal(text("broughtForward"), "مکمل");
+    assert.deepEqual(["afl", "work", "resources", "methods", "subTopics"].map((k) => text(`mon.${k}`)), ["کوئز", "سرگرمی اول", "درسی کتاب", "وضاحت", "صحابیات"], "rows are Monday, Tuesday… in order");
+    assert.equal(text("tue.subTopics"), "مشاہیر");
+    assert.equal(text("extraHelp"), "سوالات پوچھے جائیں");
+    assert.equal(text("teacher"), "حسن رضا");
+    assert.deepEqual([text("attendee1"), text("attendee2")], ["عالیہ اسد", "حسن رضا"]);
+    assert.equal(text("submitDate"), "۱۲ نومبر");
+    assert.equal(text("distributeDate"), "۱۳ نومبر");
+});
