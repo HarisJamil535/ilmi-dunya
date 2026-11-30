@@ -247,3 +247,33 @@ test("Word import: an Urdu form with no day column, عنوان, پچھلے ہف�
     assert.equal(text("submitDate"), "۱۲ نومبر");
     assert.equal(text("distributeDate"), "۱۳ نومبر");
 });
+
+test("Word import: 'Daily Lesson Plan' tables become the days of one week", async () => {
+    const JSZip = require("jszip");
+    const p = (text) => `<w:p><w:r><w:t xml:space="preserve">${text}</w:t></w:r></w:p>`;
+    const lesson = (period, topic) => `<w:tbl>${[
+        "Week: 4\tDeveloped by: Mr X Date:\tTaught by:", "Subject: Chemistry\tClass: 10th", `Period: ${period}\tTopic: ${topic}`, `SLO: Students will explain ${topic}.`,
+        "Material and Resources: Textbook, White board", "Methodology: (Brainstorming, Class Discussion)", "Brainstorming: long activity text",
+        "Collaborative work: groups. Differentiated instructions: Support less able students.", "AFL Strategies: Brainstorming, muddiest point", "Assignments (C.W/H.W): C.W: Q1. H.W: Q2.",
+    ].map((t) => `<w:tr><w:tc>${p(t)}</w:tc></w:tr>`).join("")}</w:tbl>`;
+    const body = lesson("1 (40mins)", "Proteins") + p("Sign/Name &amp; Date: Subject Coordinator: Ms Saira\t/12/26 Sign/Name &amp; Date: Section Head: Mam Sadaf Rana\t/12/26") + lesson("2 (40+40 mins)", "Lipids");
+    const zip = new JSZip();
+    zip.file("word/document.xml", `<?xml version="1.0"?><w:document xmlns:w="w"><w:body>${body}</w:body></w:document>`);
+    const weeks = await readCoordinationDocx(await zip.generateAsync({ type: "nodebuffer" }));
+    assert.equal(weeks.length, 1, "two lessons of week 4 are one week");
+    const text = (key) => plainText(weeks[0].cells[key] || []).replace(/\s+/g, " ").trim();
+    assert.equal(weeks[0].week, 4);
+    assert.equal(text("subject"), "Chemistry");
+    assert.equal(text("className"), "10th");
+    assert.equal(text("periods"), "3");
+    assert.equal(text("topic"), "Proteins; Lipids");
+    assert.equal(text("mon.subTopics"), "Proteins SLO: Students will explain Proteins.");
+    assert.equal(text("tue.subTopics"), "Lipids SLO: Students will explain Lipids.");
+    assert.equal(text("mon.resources"), "Textbook, White board");
+    assert.equal(text("mon.methods"), "(Brainstorming, Class Discussion)");
+    assert.equal(text("tue.afl"), "Brainstorming, muddiest point");
+    assert.equal(text("mon.work"), "C.W: Q1. H.W: Q2.");
+    assert.match(text("extraHelp"), /Support less able students/);
+    assert.equal(text("coordinatorName"), "Ms Saira");
+    assert.equal(text("sectionHeadName"), "Mam Sadaf Rana");
+});
