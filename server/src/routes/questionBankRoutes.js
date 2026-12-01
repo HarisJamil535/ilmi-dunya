@@ -24,6 +24,10 @@ const {
 } = require("../controllers/questionBankController");
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } });
+const masterImport = require("../controllers/masterImportController");
+// The chapter pack: one workbook, a ZIP of workbooks, or several workbooks at once.
+const packUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024, files: 30 } });
+const packFiles = (req, res, next) => packUpload.array("files", 30)(req, res, (error) => (error ? res.status(400).json({ success: false, message: error.code === "LIMIT_FILE_SIZE" ? "A file is larger than 15 MB. Split the pack and upload it in parts." : "These files could not be uploaded. Choose up to 30 Excel or ZIP files." }) : next()));
 const imageUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 2 * 1024 * 1024 }, fileFilter(req, file, cb) {
     if (!["image/jpeg", "image/png", "image/webp"].includes(file.mimetype)) return cb(Object.assign(new Error("Upload a JPG, PNG or WebP image under 2 MB."), { status: 400 }));
     cb(null, true);
@@ -58,6 +62,8 @@ router.post("/", authMiddleware, createQuestion);
 router.get("/scenarios/list", authMiddleware, getScenarios);
 router.post("/scenarios", authMiddleware, createScenario);
 router.put("/scenarios/:id", authMiddleware, updateScenario);
+router.get("/master/template", authMiddleware, masterImport.template);
+router.post("/master/import", authMiddleware, packFiles, masterImport.importPack);
 router.post("/import/preview", authMiddleware, upload.single("file"), importPreview);
 router.post("/import/commit", authMiddleware, importCommit);
 router.get("/import/template", authMiddleware, downloadImportTemplate);
