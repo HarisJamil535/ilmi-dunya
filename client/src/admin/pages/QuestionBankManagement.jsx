@@ -12,6 +12,7 @@ import { AppContext } from "../../context/AppContext";
 import DeleteConfirmationModal from "../components/DeleteConfirmationModal";
 import MathText from "../../shared/MathText";
 import ChapterBulkImport from "../components/ChapterBulkImport";
+import ChapterPackUpload from "../components/ChapterPackUpload";
 
 const optionKeys = ["A", "B", "C", "D"];
 
@@ -124,7 +125,8 @@ const QuestionBankManagement = () => {
   const [importKind, setImportKind] = useState("standard_mcq");
   const [importContext, setImportContext] = useState(null);
   const [importBusy, setImportBusy] = useState(false);
-  const [importMode, setImportMode] = useState("chapter");
+  const [importMode, setImportMode] = useState("pack");
+  const [topicsVersion, setTopicsVersion] = useState(0);
   const [listFilter, setListFilter] = useState(() => Object.fromEntries(
     ["status", "contentType", "board", "class", "group", "subject", "chapter", "topic", "search", "publishedOnly"].map((key) => [key, searchParams.get(key) || ""])
   ));
@@ -244,7 +246,7 @@ const QuestionBankManagement = () => {
       setTopics(sortTopics(response.data.topics || []));
     };
     loadTopics().catch(() => setError("Unable to load topics."));
-  }, [form.chapter]);
+  }, [form.chapter, topicsVersion]);
 
   const scenarioQuestionCount = useMemo(() => {
     if (!form.scenario) return 0;
@@ -967,12 +969,20 @@ const QuestionBankManagement = () => {
         </section>
 
         <details className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
-          <summary className="cursor-pointer text-base font-black text-slate-900">Bulk upload from Excel <span className="ml-2 rounded-full bg-primary-soft px-2.5 py-1 text-xs font-black text-primary-dark">Upload a whole chapter at once</span></summary>
+          <summary className="cursor-pointer text-base font-black text-slate-900">Bulk upload from Excel <span className="ml-2 rounded-full bg-primary-soft px-2.5 py-1 text-xs font-black text-primary-dark">Topics and every question type of a chapter in one go</span></summary>
           <div className="pt-4">
-          <div role="tablist" aria-label="Upload method" className="mb-5 grid max-w-xl grid-cols-2 gap-1 rounded-2xl bg-slate-100 p-1">
-            {[["chapter", "Whole chapter · many files"], ["single", "One file"]].map(([value, label]) => <button key={value} type="button" role="tab" aria-selected={importMode === value} onClick={() => setImportMode(value)} disabled={importBusy} className={`rounded-xl px-3 py-2.5 text-sm font-black transition ${importMode === value ? "bg-white text-primary shadow-sm" : "text-slate-500 hover:text-slate-800"}`}>{label}</button>)}
+          <div role="tablist" aria-label="Upload method" className="mb-5 grid max-w-3xl gap-1 rounded-2xl bg-slate-100 p-1 sm:grid-cols-3">
+            {[["pack", "Chapter pack · topics + all questions"], ["chapter", "Many files · one per topic"], ["single", "One file"]].map(([value, label]) => <button key={value} type="button" role="tab" aria-selected={importMode === value} onClick={() => setImportMode(value)} disabled={importBusy} className={`rounded-xl px-3 py-2.5 text-sm font-black transition ${importMode === value ? "bg-white text-primary shadow-sm" : "text-slate-500 hover:text-slate-800"}`}>{label}</button>)}
           </div>
-          {importMode === "chapter" ? (form.board && form.class && form.group && form.subject && form.chapter
+          {importMode === "pack" ? (form.board && form.class && form.group && form.subject && form.chapter
+            ? <ChapterPackUpload
+                key={form.chapter}
+                context={{ board: form.board, class: form.class, group: form.group, subject: form.subject, chapter: form.chapter }}
+                chapter={chapters.find((item) => item._id === form.chapter)}
+                onImported={() => { setTopicsVersion((version) => version + 1); loadQuestions(); loadScenarios(); }}
+              />
+            : <p className="rounded-2xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500">Select the board, class, group, subject and <strong>chapter</strong> in the form above first. The pack is added to that chapter.</p>
+          ) : importMode === "chapter" ? (form.board && form.class && form.group && form.subject && form.chapter
             ? <ChapterBulkImport
                 key={form.chapter}
                 context={{ board: form.board, class: form.class, group: form.group, subject: form.subject, chapter: form.chapter }}

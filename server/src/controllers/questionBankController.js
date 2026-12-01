@@ -300,6 +300,31 @@ const getImportContextValues = async (context = {}) => {
     return { errors, values };
 };
 
+// The scenario (passage) of a scenario MCQ row: one record per title and text, shared by all its questions.
+const upsertScenario = async (row, adminId, values) => {
+    const scenarioTitle = String(row.scenarioTitle).trim();
+    const scenarioText = String(row.scenarioText).trim();
+    const scenarioDoc = await QuestionScenario.findOneAndUpdate({
+        title: scenarioTitle,
+        scenarioText,
+        contentLanguage: row.language === "ur" ? "ur" : "en",
+        subject: values.subject,
+        chapter: values.chapter,
+        topic: values.topic,
+    }, {
+        title: scenarioTitle,
+        scenarioText,
+        contentLanguage: row.language === "ur" ? "ur" : "en",
+        subject: values.subject,
+        chapter: values.chapter,
+        topic: values.topic,
+        difficulty: row.difficulty || "medium",
+        tags: parseTags(row.tags),
+        createdBy: adminId,
+    }, { returnDocument: "after", upsert: true, setDefaultsOnInsert: true });
+    return scenarioDoc._id;
+};
+
 const buildQuestionFromImportRow = async (row, adminId, contextValues) => {
     const resolved = contextValues ? { errors: [], values: contextValues } : await resolveImportCurriculum(row);
     const { errors, values } = resolved;
@@ -310,29 +335,7 @@ const buildQuestionFromImportRow = async (row, adminId, contextValues) => {
     }
 
     let scenario = row.scenario || undefined;
-    if (row.type === "scenario_mcq" && !scenario && row.scenarioTitle && row.scenarioText) {
-        const scenarioTitle = String(row.scenarioTitle).trim();
-        const scenarioText = String(row.scenarioText).trim();
-        const scenarioDoc = await QuestionScenario.findOneAndUpdate({
-            title: scenarioTitle,
-            scenarioText,
-            contentLanguage: row.language === "ur" ? "ur" : "en",
-            subject: values.subject,
-            chapter: values.chapter,
-            topic: values.topic,
-        }, {
-            title: scenarioTitle,
-            scenarioText,
-            contentLanguage: row.language === "ur" ? "ur" : "en",
-            subject: values.subject,
-            chapter: values.chapter,
-            topic: values.topic,
-            difficulty: row.difficulty || "medium",
-            tags: parseTags(row.tags),
-            createdBy: adminId,
-        }, { returnDocument: "after", upsert: true, setDefaultsOnInsert: true });
-        scenario = scenarioDoc._id;
-    }
+    if (row.type === "scenario_mcq" && !scenario && row.scenarioTitle && row.scenarioText) scenario = await upsertScenario(row, adminId, values);
 
     return cleanQuestionPayload({
         contentType: row.contentType || "mcq",
@@ -726,6 +729,13 @@ const downloadImportTemplate = async (req, res) => {
 
 module.exports = {
     cleanQuestionPayload,
+    normalizeImportRow,
+    validateImportRow,
+    buildQuestionFromImportRow,
+    getImportContextValues,
+    upsertScenario,
+    getQuestionValidationMessage,
+    questionKey,
     getPublicTopicQuestions,
     getQuestions,
     createQuestion,

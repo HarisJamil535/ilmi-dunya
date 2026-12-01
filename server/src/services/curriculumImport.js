@@ -58,6 +58,10 @@ async function template(kind) {
 async function readRows(buffer, kind) {
     let sheet;
     try { sheet = await readSheet(buffer); } catch { fail("This file could not be read. Upload an Excel file (.xlsx), for example the sample file."); }
+    return rowsFromMatrix(sheet, kind);
+}
+// The same, from a sheet already read into rows of cells (the chapter pack reads every tab itself).
+function rowsFromMatrix(sheet, kind, { allowEmpty = false } = {}) {
     const want = COLUMNS[kind];
     const headerIndex = sheet.findIndex((row) => row.some((cell) => want.name.includes(headerKey(cell))));
     if (headerIndex < 0) fail(`The heading row was not found. The first row should have the headings: ${TEMPLATES[kind].headers.join(", ")}.`);
@@ -71,7 +75,7 @@ async function readRows(buffer, kind) {
         if (Object.values(row).every((v) => !v)) return; // blank line
         rows.push({ line: headerIndex + i + 2, ...row });
     });
-    if (!rows.length) fail("The file has no rows below the headings. Add your chapters or topics and upload it again.");
+    if (!rows.length && !allowEmpty) fail("The file has no rows below the headings. Add your chapters or topics and upload it again.");
     if (rows.length > MAX_ROWS) fail(`Upload up to ${MAX_ROWS} rows at a time. This file has ${rows.length}.`);
     return rows;
 }
@@ -112,11 +116,17 @@ async function checkTopics(buffer, chapterId) {
     const chapter = await Chapter.findById(chapterId).lean();
     if (!chapter) fail("The selected chapter no longer exists.", 404);
     const rows = await readRows(buffer, "topic");
+    return { chapter, rows: await evaluateTopics(rows, chapter) };
+}
+
+// Marks every topic row "new", "exists" (skipped) or "error", against the chapter's saved topics.
+async function evaluateTopics(rows, chapter) {
+    const chapterId = chapter._id;
     const existing = await Topic.find({ chapterId }).select("name topicNumber").lean();
     const byNumber = new Map(existing.map((t) => [String(t.topicNumber), t])), byName = new Map(existing.map((t) => [key(t.name), t]));
     const seenNumber = new Map(), seenName = new Map();
     let auto = existing.length;
-    return { chapter, rows: rows.map((r) => {
+    return rows.map((r) => {
         const out = { line: r.line, name: r.name, number: r.number, description: r.description || "", videoUrl: r.videoUrl || "", status: "new", message: "" };
         if (!r.name) return { ...out, status: "error", message: "Topic name is empty." };
         if (r.name.length > 120) return { ...out, status: "error", message: "Topic name is longer than 120 characters." };
@@ -134,7 +144,7 @@ async function checkTopics(buffer, chapterId) {
         if (seenName.has(key(r.name))) return { ...out, status: "error", message: `This topic is listed twice in this file (row ${seenName.get(key(r.name))}).` };
         seenNumber.set(n, r.line); seenName.set(key(r.name), r.line);
         return out;
-    }) };
+    });
 }
 
 const summary = (rows) => ({ total: rows.length, add: rows.filter((r) => r.status === "new").length, skipped: rows.filter((r) => r.status === "exists").length, errors: rows.filter((r) => r.status === "error").length });
@@ -159,4 +169,4 @@ async function importTopics(buffer, chapterId, { save }) {
     return { rows, summary: summary(rows), added };
 }
 
-module.exports = { template, readRows, checkChapters, checkTopics, importChapters, importTopics, MAX_ROWS };
+module.exports = { template, readRows, rowsFromMatrix, evaluateTopics, checkChapters, checkTopics, importChapters, importTopics, topicNumber, MAX_ROWS };
