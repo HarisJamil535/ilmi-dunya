@@ -8,6 +8,7 @@ const { imageExtension } = require("../services/imageUpload");
 const authMiddleware = require("../middleware/authMiddleware");
 const {
     getQuestions,
+    assignQuestionsToTopic,
     createQuestion,
     updateQuestion,
     updateQuestionStatus,
@@ -68,6 +69,7 @@ router.post("/import/preview", authMiddleware, upload.single("file"), importPrev
 router.post("/import/commit", authMiddleware, importCommit);
 router.get("/import/template", authMiddleware, downloadImportTemplate);
 router.post("/bulk-delete", authMiddleware, bulkDeleteQuestions);
+router.post("/assign-topic", authMiddleware, assignQuestionsToTopic);
 router.put("/:id", authMiddleware, updateQuestion);
 router.patch("/:id/status", authMiddleware, updateQuestionStatus);
 router.patch("/:id/importance", authMiddleware, updateQuestionImportance);

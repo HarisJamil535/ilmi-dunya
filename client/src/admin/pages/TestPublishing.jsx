@@ -5,6 +5,7 @@ import axiosInstance from "@/api/axios";
 import { AppContext } from "../../context/AppContext";
 import { CustomSelect } from "../components/CustomSelect";
 import { AdminActionButton, AdminAlert, AdminLoader, AdminPageHeader } from "../components/AdminUI";
+import AssignTopicsModal from "../components/AssignTopicsModal";
 
 const sortByName = (items) => [...items].sort((a, b) => (a.name || "").localeCompare(b.name || "", undefined, { numeric: true, sensitivity: "base" }));
 const when = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Karachi", day: "numeric", month: "short", hour: "numeric", minute: "2-digit", hour12: true });
@@ -153,6 +154,7 @@ const TestPublishing = () => {
   const [schedule, setSchedule] = useState(null);
   const [timing, setTiming] = useState(null);
   const [notice, setNotice] = useState(null);
+  const [assigning, setAssigning] = useState(null);
 
   useEffect(() => {
     setSubjects([]);
@@ -297,7 +299,7 @@ const TestPublishing = () => {
                   </div>
                 </li>;
               })}
-              {chapter.unassignedMcqCount > 0 && <li className="px-4 py-3 text-xs text-amber-700 sm:pl-14">{chapter.unassignedMcqCount} MCQs in this chapter have no topic, so they are not in any topic test. <Link to={uploadLink(chapter)} className="font-black underline">Assign them to topics</Link></li>}
+              {chapter.unassignedMcqCount > 0 && <li className="px-4 py-3 text-xs text-amber-700 sm:pl-14">{chapter.unassignedMcqCount} MCQs in this chapter have no topic, so they are not in any topic test. <button type="button" onClick={() => setAssigning(chapter)} className="font-black underline hover:text-amber-900">Assign them to topics</button></li>}
             </ul>}
           </article>;
         })}
@@ -306,6 +308,7 @@ const TestPublishing = () => {
     </>}
 
     {timing && <TimingDialog target={timing.target} current={timing.current} mcqCount={timing.mcqCount} busy={pending === timing.target.key} onClose={() => setTiming(null)} onConfirm={(value, applyToTopics) => act(timing.target, "timing", undefined, { timing: value, applyToTopics })} />}
+    {assigning && <AssignTopicsModal chapter={assigning} onClose={() => setAssigning(null)} onChanged={() => load(true)} />}
     {schedule && <ScheduleDialog target={schedule} busy={pending === schedule.key} onClose={() => setSchedule(null)} onConfirm={(startsAt) => act(schedule, "schedule", startsAt)} />}
   </div>;
 };

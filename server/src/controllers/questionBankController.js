@@ -59,7 +59,18 @@ const buildQuestionFilter = (query) => {
     if (!query.status && query.includeArchived !== "true") filter.status = { $ne: "archived" };
     if (query.mcqOnly === "true") filter.contentType = { $nin: ["long_question", "short_question"] };
     if (query.search) filter.$text = { $search: query.search };
+    // Questions saved without a topic (they are in no topic test until they are assigned to one).
+    if (query.noTopic === "true") filter.topic = null;
     return filter;
+};
+
+// The list order. The default keeps the question bank append-only: newly added questions follow older ones.
+const QUESTION_SORTS = {
+    oldest: { createdAt: 1, _id: 1 },
+    newest: { createdAt: -1, _id: -1 },
+    edited: { updatedAt: -1, _id: -1 },
+    az: { questionText: 1, _id: 1 },
+    important: { isImportant: -1, createdAt: -1, _id: -1 },
 };
 
 const publishedQuestionFilter = async (query) => {
@@ -376,8 +387,7 @@ const getQuestions = async (req, res) => {
     const [questions, total] = await Promise.all([
         Question.find(filter)
             .populate("subject chapter topic scenario", "name title")
-            // Question-bank order is append-only: newly added questions follow older ones.
-            .sort({ createdAt: 1, _id: 1 })
+            .sort(QUESTION_SORTS[req.query.sort] || QUESTION_SORTS.oldest)
             .skip((page - 1) * limit)
             .limit(limit)
             .lean(),
@@ -570,6 +580,24 @@ const updateScenario = async (req, res) => {
     res.json({ success: true, scenario });
 };
 
+// Moves questions that have no topic (or any questions of one chapter) into a topic of that chapter.
+const assignQuestionsToTopic = async (req, res) => {
+    try {
+        const ids = Array.isArray(req.body.ids) ? [...new Set(req.body.ids.map(String))] : [];
+        if (!ids.length || ids.length > 500 || ids.some((id) => !isObjectId(id))) return res.status(400).json({ success: false, message: "Choose between 1 and 500 questions." });
+        if (!isObjectId(req.body.topic)) return res.status(400).json({ success: false, message: "Choose the topic to move the questions to." });
+        const topic = await Topic.findById(req.body.topic).select("chapterId subjectId").lean();
+        if (!topic) return res.status(404).json({ success: false, message: "That topic no longer exists." });
+        const questions = await Question.find({ _id: { $in: ids }, status: { $ne: "archived" } }).select("chapter scenario").populate("scenario", "topic").lean();
+        // Only questions of the topic's own chapter can move to it, and a scenario question stays with its passage's topic.
+        const movable = questions.filter((q) => String(q.chapter) === String(topic.chapterId) && (!q.scenario?.topic || String(q.scenario.topic) === String(topic._id)));
+        if (movable.length) await Question.updateMany({ _id: { $in: movable.map((q) => q._id) } }, { $set: { topic: topic._id, updatedBy: req.admin?._id } });
+        res.json({ success: true, updated: movable.length, skipped: ids.length - movable.length });
+    } catch (error) {
+        res.status(400).json({ success: false, message: getQuestionValidationMessage(error) || "Unable to move the questions." });
+    }
+};
+
 const importKinds = ["standard_mcq", "scenario_mcq", "short_question", "long_question"];
 const normalizeImportRow = (source, kind) => {
     if (kind && !importKinds.includes(kind)) throw new Error("Choose a valid question type.");
@@ -738,6 +766,7 @@ module.exports = {
     questionKey,
     getPublicTopicQuestions,
     getQuestions,
+    assignQuestionsToTopic,
     createQuestion,
     updateQuestion,
     updateQuestionStatus,
