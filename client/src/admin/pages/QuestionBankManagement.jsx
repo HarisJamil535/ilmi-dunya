@@ -128,7 +128,7 @@ const QuestionBankManagement = () => {
   const [importMode, setImportMode] = useState("pack");
   const [topicsVersion, setTopicsVersion] = useState(0);
   const [listFilter, setListFilter] = useState(() => Object.fromEntries(
-    ["status", "contentType", "board", "class", "group", "subject", "chapter", "topic", "search", "publishedOnly"].map((key) => [key, searchParams.get(key) || ""])
+    ["status", "contentType", "board", "class", "group", "subject", "chapter", "topic", "search", "publishedOnly", "sort", "noTopic"].map((key) => [key, searchParams.get(key) || ""])
   ));
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -162,6 +162,8 @@ const QuestionBankManagement = () => {
       if (listFilter.chapter) params.set("chapter", listFilter.chapter);
       if (listFilter.topic) params.set("topic", listFilter.topic);
       if (listFilter.publishedOnly) params.set("publishedOnly", listFilter.publishedOnly);
+      if (listFilter.sort) params.set("sort", listFilter.sort);
+      if (listFilter.noTopic === "true") { params.set("noTopic", "true"); params.set("mcqOnly", "true"); }
       if (listFilter.search.trim()) params.set("search", listFilter.search.trim());
       const response = await axiosInstance.get(`/questions?${params.toString()}`);
       setQuestions(response.data.questions || []);
@@ -572,10 +574,21 @@ const QuestionBankManagement = () => {
     setSelectedQuestionIds([]);
     setListFilter((current) => ({ ...current, ...changes }));
   };
+  // Moves the ticked questions into a topic of the chapter chosen in the list filter.
+  const moveSelectedToTopic = async (topic) => {
+    if (!topic || !selectedQuestionIds.length) return;
+    setSaving(true); setError(""); setMessage("");
+    try {
+      const { data } = await axiosInstance.post("/questions/assign-topic", { ids: selectedQuestionIds, topic });
+      setMessage(`Moved ${data.updated} question${data.updated === 1 ? "" : "s"} to the topic.${data.skipped ? ` ${data.skipped} could not be moved (they belong to another chapter, or a scenario of another topic).` : ""}`);
+      await loadQuestions();
+    } catch (err) { setError(err.response?.data?.message || "Unable to move the questions."); }
+    finally { setSaving(false); }
+  };
   const clearListFilters = () => {
     setPage(1);
     setSelectedQuestionIds([]);
-    setListFilter({ status: "", contentType: "", board: "", class: "", group: "", subject: "", chapter: "", topic: "", search: "" });
+    setListFilter({ status: "", contentType: "", board: "", class: "", group: "", subject: "", chapter: "", topic: "", search: "", sort: "", noTopic: "" });
   };
   const pageQuestionIds = questions.map((question) => question._id);
   const allPageSelected = pageQuestionIds.length > 0 && pageQuestionIds.every((id) => selectedQuestionIds.includes(id));
@@ -818,6 +831,23 @@ const QuestionBankManagement = () => {
             ))}
           </div>
 
+          <div className="mt-4 flex flex-wrap items-end gap-3">
+            <div className="w-full sm:w-64">
+              <Field label="Sort by">
+                <SmartSelect
+                  value={listFilter.sort || "oldest"}
+                  allowClear={false}
+                  onChange={(value) => updateListFilter({ sort: value === "oldest" ? "" : value })}
+                  options={[{ value: "oldest", label: "Oldest added first" }, { value: "newest", label: "Newest added first" }, { value: "edited", label: "Recently edited" }, { value: "az", label: "Question A to Z" }]}
+                />
+              </Field>
+            </div>
+            <label className={`inline-flex cursor-pointer items-center gap-2 rounded-xl border px-4 py-3 text-sm font-bold transition ${listFilter.noTopic === "true" ? "border-amber-300 bg-amber-50 text-amber-800" : "border-slate-200 text-slate-600 hover:border-primary"}`}>
+              <input type="checkbox" className="h-4 w-4 accent-amber-600" checked={listFilter.noTopic === "true"} onChange={(event) => updateListFilter({ noTopic: event.target.checked ? "true" : "", topic: "" })} />
+              Only MCQs without a topic
+            </label>
+          </div>
+
           <details className="mt-4 rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
             <summary className="cursor-pointer text-sm font-bold text-slate-700">Filter questions</summary>
             <div className="grid gap-4 lg:grid-cols-4">
@@ -886,6 +916,9 @@ const QuestionBankManagement = () => {
                 {selectedQuestionIds.length ? `${selectedQuestionIds.length} selected` : `${pagination.total} matching the current filters`}
               </p>
               <div className="flex flex-wrap gap-2">
+                {selectedQuestionIds.length > 0 && listTopics.length > 0 && (
+                  <div className="w-64"><SmartSelect size="sm" searchable value="" disabled={saving} onChange={moveSelectedToTopic} options={listTopics.map((topic) => ({ value: topic._id, label: `${topic.topicNumber} · ${topic.name}` }))} placeholder="Move selected to a topic..." /></div>
+                )}
                 {selectedQuestionIds.length > 0 && (
                   <button type="button" onClick={() => setBulkDeleteRequest({ mode: "selected" })} className="inline-flex items-center gap-2 rounded-xl bg-rose-600 px-4 py-2.5 text-xs font-black text-white transition hover:bg-rose-700">
                     <Trash2 className="h-4 w-4" /> Remove selected
