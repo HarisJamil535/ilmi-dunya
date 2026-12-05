@@ -169,3 +169,82 @@ test("the level is never part of the printed paper", () => {
     const withLevel = engine.buildPaper(config, selection, bank, "A", { seed: "s", scenarios: {} });
     assert.doesNotMatch(JSON.stringify(withLevel), /cognitive|"knowledge"|"understanding"|"application"/i, "even if a question still carried it, the built paper does not");
 });
+
+// ---- OR questions: both sides at the same cognitive level, and from different chapters ----
+const orSection = (extra = {}) => ({ kind: "short", name: "Section B", total: 8, attempt: 6, marksEach: 2, choice: true, choiceRule: "different", sameLevel: true, ...extra });
+const pairsOf = (selection, bank, id = "S1") => { const lookup = byId(bank); return selection[id].map(slot => slot.questions.map(q => lookup.get(String(q)))); };
+
+test("OR questions: with 'same cognitive level' on, both sides always share a level and come from different chapters", () => {
+    const bank = bankOf();
+    for (const seed of ["a", "b", "c", "d", "e", "f", "g", "h"]) {
+        const { selection, warnings } = run(configOf([orSection()]), bank, { seed });
+        const pairs = pairsOf(selection, bank);
+        assert.equal(pairs.length, 8, `${seed}: all 8 OR questions made`);
+        for (const [left, right] of pairs) {
+            assert.equal(left.cognitiveLevel, right.cognitiveLevel, `${seed}: same level on both sides`);
+            assert.notEqual(left.chapter, right.chapter, `${seed}: different chapters`);
+        }
+        assert.deepEqual(warnings, []);
+    }
+});
+
+test("OR questions: the rule also works with a level mix, for long questions, and with 'any chapter'", () => {
+    const bank = bankOf();
+    const mixed = configOf([orSection({ kind: "long", name: "Section C", total: 6, attempt: 4, marksEach: 5 })], { mode: "percent", knowledge: 0, understanding: 50, application: 50 });
+    const { selection } = run(mixed, bank, { seed: "m" });
+    const pairs = pairsOf(selection, bank);
+    assert.equal(pairs.length, 6);
+    assert.ok(pairs.every(([a, b]) => a.cognitiveLevel === b.cognitiveLevel && a.cognitiveLevel !== "knowledge"));
+    assert.deepEqual(tally(selection, "S1", bank), { knowledge: 0, understanding: 6, application: 6, untagged: 0 }, "3 Understanding pairs and 3 Application pairs");
+    const any = run(configOf([orSection({ choiceRule: "any" })]), bank, { seed: "n" });
+    assert.ok(pairsOf(any.selection, bank).every(([a, b]) => a.cognitiveLevel === b.cognitiveLevel));
+});
+
+test("OR questions: with the rule off, pairs are made exactly as before", () => {
+    const bank = bankOf();
+    const off = run(configOf([orSection({ sameLevel: false })]), bank, { seed: "z" });
+    const before = run(configOf([{ kind: "short", name: "Section B", total: 8, attempt: 6, marksEach: 2, choice: true, choiceRule: "different" }]), bank, { seed: "z" });
+    assert.deepEqual(off.selection, before.selection);
+    assert.equal(configOf([orSection({ choice: false })]).sections[0].sameLevel, false, "no OR questions, no rule");
+});
+
+test("OR questions: when a level has an odd question with no partner, it is left out and the teacher is told", () => {
+    // Only 3 Knowledge short questions exist: one of them can never get a Knowledge partner.
+    const shorts = (level, count, chapters) => Array.from({ length: count }, (_, i) => written("short_question", chapters[i % chapters.length], level));
+    const bank = [...shorts("knowledge", 3, [c1, c2]), ...shorts("understanding", 4, [c1, c2])];
+    const { selection, warnings } = run(configOf([orSection({ total: 3, attempt: 3 })]), bank, { seed: "odd" });
+    const pairs = pairsOf(selection, bank);
+    assert.equal(pairs.length, 3);
+    assert.ok(pairs.every(([a, b]) => a.cognitiveLevel === b.cognitiveLevel), "never a mixed pair");
+    const note = warnings.map(w => w.message).join(" ");
+    assert.doesNotMatch(note, /no partner/, "a partner was found among the other questions");
+    const tiny = [...shorts("knowledge", 1, [c1]), ...shorts("understanding", 2, [c1, c2])];
+    const result = run(configOf([orSection({ total: 2, attempt: 2 })]), tiny, { seed: "t" });
+    assert.match(result.warnings.map(w => w.message).join(" "), /had no partner of the same cognitive level/);
+    assert.equal(pairsOf(result.selection, tiny).length, 1, "only the Understanding pair can be made");
+    assert.ok(pairsOf(result.selection, tiny).every(([a, b]) => a.cognitiveLevel === b.cognitiveLevel));
+});
+
+test("OR questions stress test: 60 random banks and papers, the rules hold for every pair", () => {
+    let pairsChecked = 0;
+    for (let round = 0; round < 60; round++) {
+        const random = engine.rng(`bank-${round}`);
+        const chapterIds = [c1, c2, id()];
+        const bank = [];
+        for (const kind of ["short_question", "long_question"]) for (let i = 0; i < 10 + Math.floor(random() * 30); i++) bank.push(written(kind, chapterIds[Math.floor(random() * 3)], LV[Math.floor(random() * 3)]));
+        const shortTotal = 2 + Math.floor(random() * 6);
+        const sections = [orSection({ total: shortTotal, attempt: shortTotal }), orSection({ kind: "long", name: "Section C", total: 1 + Math.floor(random() * 4), attempt: 1, choiceRule: random() < 0.7 ? "different" : "any" })];
+        const config = engine.normalizeConfig({ header: {}, scope: { board, class: klass, subject, chapters: chapterIds.map(chapter => ({ chapter })) }, sections, options: random() < 0.5 ? {} : { cognitiveMix: { mode: "percent", knowledge: 20, understanding: 40, application: 40 } } });
+        const { selection, warnings } = run(config, bank, { seed: `paper-${round}` });
+        const notes = warnings.map(w => w.message).join(" ");
+        for (const section of config.sections) {
+            for (const [a, b] of pairsOf(selection, bank, section.id)) {
+                pairsChecked += 1;
+                assert.ok(b, `round ${round}: every OR question has two sides`);
+                assert.equal(a.cognitiveLevel, b.cognitiveLevel, `round ${round}: same level`);
+                if (section.choiceRule === "different" && a.chapter === b.chapter) assert.match(notes, /could not use different chapters/, `round ${round}: a same-chapter pair is always reported`);
+            }
+        }
+    }
+    assert.ok(pairsChecked > 300, `${pairsChecked} OR pairs checked`);
+});

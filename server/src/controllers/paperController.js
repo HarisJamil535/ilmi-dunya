@@ -198,7 +198,11 @@ const suggest = async (req, res) => {
     // Prefer a replacement of the same cognitive level, so the paper's balance does not drift.
     const wantLevel = LEVELS.includes(req.body.level) && req.body.anyLevel !== true ? req.body.level : "";
     const sameLevel = list => (wantLevel ? list.filter(q => q.cognitiveLevel === wantLevel) : list);
-    const list = [pool, allowed].map(sameLevel).find(candidates => candidates.length) || (pool.length ? pool : allowed);
+    // "Both sides at the same cognitive level": the other side's level is a must, not a preference.
+    const strict = req.body.strictLevel === true && Boolean(wantLevel);
+    const matching = [pool, allowed].map(sameLevel).find(candidates => candidates.length);
+    if (strict && !matching) fail(`No other ${{ knowledge: "Knowledge", understanding: "Understanding", application: "Application" }[wantLevel]} question is available for this section, and both sides of an OR question must have the same cognitive level.`, 404);
+    const list = matching || (pool.length ? pool : allowed);
     if (!list.length) fail("No other question is available for this section.", 404);
     const question = list[Math.floor(Math.random() * list.length)];
     res.json({ success: true, question: publicQuestion(question), levelChanged: Boolean(wantLevel) && question.cognitiveLevel !== wantLevel });

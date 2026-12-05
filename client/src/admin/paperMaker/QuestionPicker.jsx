@@ -9,11 +9,12 @@ import { LEVEL_OPTIONS } from "../components/cognitiveLevels";
 import { Button, Pill, input } from "./ui";
 
 // Browse the bank and add questions by hand.
-export default function QuestionPicker({ config, outline, section, used, onClose, onAdd, replace = false }) {
+export default function QuestionPicker({ config, outline, section, used, onClose, onAdd, replace = false, initialLevel = "" }) {
   const [chapter, setChapter] = useState("");
   const [topic, setTopic] = useState("");
   const [search, setSearch] = useState("");
-  const [level, setLevel] = useState("");
+  // For the other side of an OR question with "same cognitive level", the list starts at that level.
+  const [level, setLevel] = useState(initialLevel);
   const [page, setPage] = useState(1);
   const [data, setData] = useState(null);
   const [error, setError] = useState("");

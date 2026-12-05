@@ -152,6 +152,8 @@ function normalizeConfig(input = {}) {
             heading: text(section.heading, 80) || { mcq: "Multiple Choice Questions", short: "Short Questions", long: "Long Questions" }[kind],
             instructions: clean(section.instructions, 400), total, attempt, marksEach, choice,
             choiceRule: ["different", "same", "any"].includes(section.choiceRule) ? section.choiceRule : "different",
+            // Optional: both sides of every OR question at the same cognitive level.
+            sameLevel: choice && Boolean(section.sameLevel),
         };
     });
     if (new Set(sections.map(section => section.id)).size !== sections.length) fail("Each section needs its own id.");
@@ -415,27 +417,82 @@ function generateSelection(config, bank, { seed = "paper", exclude = new Set(), 
                 chosen.push(picked);
                 consume(section.kind, richest[0], 1);
             }
+            // Makes OR pairs from a list of questions, following the chapter rule. Returns the pairs, how many had to
+            // break the "different chapters" rule, and what is left over.
+            const pairUp = (list) => {
+                const groups = [];
+                let crossed = 0;
+                const rest = [];
+                if (rule === "different") {
+                    const pools = new Map();
+                    for (const q of list) pools.set(idOf(q.chapter), [...(pools.get(idOf(q.chapter)) || []), q]);
+                    const left = () => [...pools.values()].filter(items => items.length);
+                    // Always pair the two chapters with the most questions left; this keeps every pair apart whenever that is possible.
+                    while (left().length >= 2) {
+                        const [first, second] = shuffled(left(), random).sort((x, y) => y.length - x.length);
+                        groups.push(random() < 0.5 ? [first.pop(), second.pop()] : [second.pop(), first.pop()]);
+                    }
+                    const leftover = left().flat();
+                    while (leftover.length >= 2) { groups.push([leftover.pop(), leftover.pop()]); crossed += 1; }
+                    rest.push(...leftover);
+                } else if (rule === "same") {
+                    const pools = new Map();
+                    for (const q of list) pools.set(idOf(q.chapter), [...(pools.get(idOf(q.chapter)) || []), q]);
+                    const leftover = [];
+                    for (const items of pools.values()) { while (items.length >= 2) groups.push([items.pop(), items.pop()]); leftover.push(...items); }
+                    while (leftover.length >= 2) groups.push([leftover.pop(), leftover.pop()]);
+                    rest.push(...leftover);
+                } else { const mixed = shuffled(list, random); while (mixed.length >= 2) groups.push([mixed.pop(), mixed.pop()]); rest.push(...mixed); }
+                return { groups, crossed, rest };
+            };
             const groups = [];
             let crossed = 0;
+            let unmatched = 0;
             if (per === 1) chosen.forEach(q => groups.push([q]));
-            else if (rule === "different") {
-                const pools = new Map();
-                for (const q of chosen) pools.set(idOf(q.chapter), [...(pools.get(idOf(q.chapter)) || []), q]);
-                const left = () => [...pools.values()].filter(list => list.length);
-                // Always pair the two chapters with the most questions left; this keeps every pair apart whenever that is possible.
-                while (left().length >= 2) {
-                    const [first, second] = shuffled(left(), random).sort((x, y) => y.length - x.length);
-                    groups.push(random() < 0.5 ? [first.pop(), second.pop()] : [second.pop(), first.pop()]);
+            else if (section.sameLevel) {
+                // Both sides of every OR question at the same cognitive level. Each question gets a partner of its own
+                // level, from a different chapter when the chapter rule asks for it: first among the picked questions,
+                // then among those not picked yet.
+                const levelKey = q => levelOf(q) || "untagged";
+                const fits = (a, b) => (rule !== "different" || idOf(a.chapter) !== idOf(b.chapter)) && (rule !== "same" || idOf(a.chapter) === idOf(b.chapter));
+                const spare = [...byChapter.values()].flat();
+                const pairLevel = (picked, extra, wanted) => {
+                    const pool = [...picked];
+                    while (wanted > 0 && (pool.length || extra.length)) {
+                        const fromExtra = !pool.length;
+                        const a = fromExtra ? extra.shift() : pool.shift();
+                        if (fromExtra) consume(section.kind, idOf(a.chapter), 1);
+                        let list = pool, index = pool.findIndex(q => fits(a, q));
+                        if (index < 0) { list = extra; index = extra.findIndex(q => fits(a, q)); }
+                        if (index < 0) {
+                            if (pool.length) { list = pool; index = 0; } else if (extra.length) { list = extra; index = 0; } else { unmatched += 1; break; }
+                            if (rule === "different") crossed += 1;
+                        }
+                        const [b] = list.splice(index, 1);
+                        if (list === extra) consume(section.kind, idOf(b.chapter), 1);
+                        groups.push(random() < 0.5 ? [a, b] : [b, a]);
+                        wanted -= 1;
+                    }
+                };
+                const levels = [...new Set(chosen.map(levelKey))];
+                for (const level of levels) {
+                    const picked = chosen.filter(q => levelKey(q) === level);
+                    const extra = spare.filter(q => levelKey(q) === level);
+                    pairLevel(picked, extra, Math.ceil(picked.length / 2));
+                    // What this level did not use stays available below.
+                    spare.splice(0, spare.length, ...spare.filter(q => levelKey(q) !== level || extra.includes(q)));
                 }
-                const rest = left().flat();
-                while (rest.length >= 2) { groups.push([rest.pop(), rest.pop()]); crossed += 1; }
-            } else if (rule === "same") {
-                const pools = new Map();
-                for (const q of chosen) pools.set(idOf(q.chapter), [...(pools.get(idOf(q.chapter)) || []), q]);
-                const rest = [];
-                for (const list of pools.values()) { while (list.length >= 2) groups.push([list.pop(), list.pop()]); rest.push(...list); }
-                while (rest.length >= 2) groups.push([rest.pop(), rest.pop()]);
-            } else { const mixed = shuffled(chosen, random); while (mixed.length >= 2) groups.push([mixed.pop(), mixed.pop()]); }
+                // Still short of OR questions: make more same-level pairs from what is left, level by level.
+                for (const level of [...new Set(spare.map(levelKey))]) {
+                    if (groups.length >= need) break;
+                    pairLevel([], spare.filter(q => levelKey(q) === level), need - groups.length);
+                }
+                if (unmatched && groups.length < need) warnings.push({ sectionId: section.id, message: `${section.name}: some questions had no partner of the same cognitive level for their OR question. Add questions of that level or turn off "same cognitive level".` });
+            } else {
+                const made = pairUp(chosen);
+                groups.push(...made.groups);
+                crossed += made.crossed;
+            }
             if (crossed) warnings.push({ sectionId: section.id, message: `${section.name}: ${crossed} OR pair${crossed > 1 ? "s" : ""} could not use different chapters. Choose more chapters or give each chapter fewer questions.` });
             for (const group of shuffled(groups, random).slice(0, need)) { slots.push({ questions: group.map(idOf) }); group.forEach(q => used.add(idOf(q))); }
             if (slots.length < section.total) warnings.push({ sectionId: section.id, message: `${section.name}: only ${slots.length} of ${section.total} ${section.kind} questions${section.choice ? " (with choices)" : ""} are available in the chosen chapters.` });
