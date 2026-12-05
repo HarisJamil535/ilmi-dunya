@@ -11,6 +11,7 @@ const School = require("../models/School");
 const QuestionPaper = require("../models/QuestionPaper");
 const mediaStore = require("../services/mediaStore");
 const { fail } = require("../services/publishing");
+const { LEVELS } = require("../services/cognitive");
 const engine = require("../services/paperEngine");
 const pbaController = require("./pbaPaperController");
 const pbaPaper = require("../services/pbaPaper");
@@ -57,23 +58,29 @@ const outline = async (req, res) => {
         Topic.find({ subjectId: subject }).select("name topicNumber chapterId").lean(),
         Question.aggregate([
             { $match: { subject, status: { $ne: "archived" }, contentLanguage: { $ne: "ur" } } },
-            { $group: { _id: { chapter: "$chapter", topic: "$topic", type: "$contentType" }, count: { $sum: 1 } } },
+            { $group: { _id: { chapter: "$chapter", topic: "$topic", type: "$contentType", level: "$cognitiveLevel" }, count: { $sum: 1 } } },
         ]),
     ]);
     const key = type => ({ mcq: "mcq", short_question: "short", long_question: "long" }[type]);
     const sum = (filter) => { const out = { mcq: 0, short: 0, long: 0 }; for (const row of counts) if (filter(row._id) && key(row._id.type)) out[key(row._id.type)] += row.count; return out; };
+    // The same counts by cognitive level ("untagged" for questions without one), for the paper's level mix.
+    const sumLevels = (filter) => {
+        const out = Object.fromEntries([...LEVELS, "untagged"].map(level => [level, { mcq: 0, short: 0, long: 0 }]));
+        for (const row of counts) if (filter(row._id) && key(row._id.type)) out[LEVELS.includes(row._id.level) ? row._id.level : "untagged"][key(row._id.type)] += row.count;
+        return out;
+    };
     const urdu = await Question.countDocuments({ subject, status: { $ne: "archived" }, contentLanguage: "ur" });
     res.json({
         success: true, urduQuestions: urdu,
         chapters: chapters.map(chapter => ({
-            _id: chapter._id, name: chapter.name, chapterNumber: chapter.chapterNumber, counts: sum(row => id(row.chapter) === id(chapter)),
-            topics: topics.filter(topic => id(topic.chapterId) === id(chapter)).sort((a, b) => String(a.topicNumber).localeCompare(String(b.topicNumber), "en", { numeric: true })).map(topic => ({ _id: topic._id, name: topic.name, topicNumber: topic.topicNumber, counts: sum(row => id(row.topic) === id(topic)) })),
+            _id: chapter._id, name: chapter.name, chapterNumber: chapter.chapterNumber, counts: sum(row => id(row.chapter) === id(chapter)), levels: sumLevels(row => id(row.chapter) === id(chapter)),
+            topics: topics.filter(topic => id(topic.chapterId) === id(chapter)).sort((a, b) => String(a.topicNumber).localeCompare(String(b.topicNumber), "en", { numeric: true })).map(topic => ({ _id: topic._id, name: topic.name, topicNumber: topic.topicNumber, counts: sum(row => id(row.topic) === id(topic)), levels: sumLevels(row => id(row.topic) === id(topic)) })),
         })),
     });
 };
 
 const kindType = { mcq: "mcq", short: "short_question", long: "long_question" };
-const publicQuestion = q => ({ _id: id(q), contentType: q.contentType, questionText: q.questionText, options: (q.options || []).map(option => ({ key: option.key, text: option.text })), correctOption: q.correctOption, isImportant: Boolean(q.isImportant), chapter: id(q.chapter), topic: id(q.topic), scenario: id(q.scenario), difficulty: q.difficulty });
+const publicQuestion = q => ({ _id: id(q), contentType: q.contentType, questionText: q.questionText, options: (q.options || []).map(option => ({ key: option.key, text: option.text })), correctOption: q.correctOption, isImportant: Boolean(q.isImportant), chapter: id(q.chapter), topic: id(q.topic), scenario: id(q.scenario), difficulty: q.difficulty, cognitiveLevel: q.cognitiveLevel || "" });
 
 // Browse the questions of a subject, to pick by hand.
 const browse = async (req, res) => {
@@ -82,12 +89,14 @@ const browse = async (req, res) => {
     const filter = { subject, status: { $ne: "archived" }, contentLanguage: { $ne: "ur" }, contentType: kindType[kind] || "mcq" };
     if (mongoose.isValidObjectId(chapter)) filter.chapter = chapter;
     if (mongoose.isValidObjectId(topic)) filter.topic = topic;
+    if (req.query.level === "untagged") filter.cognitiveLevel = null;
+    else if (LEVELS.includes(req.query.level)) filter.cognitiveLevel = req.query.level;
     const term = String(search).trim().slice(0, 80);
     if (term) filter.questionText = { $regex: term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), $options: "i" };
     const page = Math.max(1, Math.min(500, Number.parseInt(req.query.page, 10) || 1));
     const size = 20;
     const [rows, total] = await Promise.all([
-        Question.find(filter).select("contentType questionText options correctOption isImportant chapter topic scenario difficulty").sort({ isImportant: -1, _id: 1 }).skip((page - 1) * size).limit(size).lean(),
+        Question.find(filter).select("+cognitiveLevel contentType questionText options correctOption isImportant chapter topic scenario difficulty").sort({ isImportant: -1, _id: 1 }).skip((page - 1) * size).limit(size).lean(),
         Question.countDocuments(filter),
     ]);
     const scenarios = rows.filter(row => row.scenario).length ? await QuestionScenario.find({ _id: { $in: rows.filter(row => row.scenario).map(row => row.scenario) } }).select("title scenarioText").lean() : [];
@@ -97,7 +106,7 @@ const browse = async (req, res) => {
 // Every question of one scenario, so a scenario can be added to a paper as a whole.
 const scenarioGroup = async (req, res) => {
     if (!mongoose.isValidObjectId(req.params.id)) fail("Scenario not found.", 404);
-    const rows = await Question.find({ scenario: req.params.id, status: { $ne: "archived" }, contentLanguage: { $ne: "ur" } }).select("contentType questionText options correctOption isImportant chapter topic scenario difficulty").sort({ _id: 1 }).lean();
+    const rows = await Question.find({ scenario: req.params.id, status: { $ne: "archived" }, contentLanguage: { $ne: "ur" } }).select("+cognitiveLevel contentType questionText options correctOption isImportant chapter topic scenario difficulty").sort({ _id: 1 }).lean();
     const scenario = await QuestionScenario.findById(req.params.id).select("title scenarioText").lean();
     if (!scenario || !rows.length) fail("Scenario not found.", 404);
     res.json({ success: true, scenario: { _id: id(scenario), title: scenario.title, scenarioText: scenario.scenarioText }, questions: rows.map(publicQuestion) });
@@ -107,7 +116,7 @@ const scenarioGroup = async (req, res) => {
 async function loadBank(config) {
     const chapters = config.scope.chapters.map(item => new mongoose.Types.ObjectId(item.chapter));
     const rows = await Question.find({ subject: config.scope.subject, chapter: { $in: chapters }, status: { $ne: "archived" }, contentLanguage: { $ne: "ur" } })
-        .select("contentType questionText options correctOption isImportant chapter topic scenario imageUrls").limit(MAX_BANK).lean();
+        .select("+cognitiveLevel contentType questionText options correctOption isImportant chapter topic scenario imageUrls").limit(MAX_BANK).lean();
     return rows;
 }
 async function loadScenarios(questions) {
@@ -153,7 +162,7 @@ const newSeed = () => new mongoose.Types.ObjectId().toString();
 // Question text and scenarios for the picked questions, so the editor can show them.
 async function detailsFor(selection, custom = []) {
     const ids = [...new Set(Object.values(selection || {}).flat().flatMap(slot => slot.questions || []).map(String))].filter(value => mongoose.isValidObjectId(value));
-    const rows = ids.length ? await Question.find({ _id: { $in: ids } }).select("contentType questionText options correctOption isImportant chapter topic scenario difficulty").lean() : [];
+    const rows = ids.length ? await Question.find({ _id: { $in: ids } }).select("+cognitiveLevel contentType questionText options correctOption isImportant chapter topic scenario difficulty").lean() : [];
     return { questions: [...rows.map(publicQuestion), ...customView(custom)], scenarios: Object.values(await loadScenarios(rows)).map(row => ({ _id: id(row), title: row.title, scenarioText: row.scenarioText })) };
 }
 
@@ -173,15 +182,22 @@ const suggest = async (req, res) => {
     const section = config.sections.find(item => item.id === req.body.sectionId);
     if (!section) fail("Choose a section.");
     const used = new Set((Array.isArray(req.body.exclude) ? req.body.exclude : []).map(String));
-    const bank = (await loadBank(config)).filter(q => q.contentType === kindType[section.kind] && !used.has(id(q)) && !q.scenario);
+    // With a cognitive level mix, a swap only offers levels the mix allows (untagged only if the teacher allowed them).
+    const pct = engine.mixFor(config, section);
+    const allowsUntagged = Boolean(config.options.cognitiveMix?.includeUntagged);
+    const bank = (await loadBank(config)).filter(q => q.contentType === kindType[section.kind] && !used.has(id(q)) && !q.scenario && (!pct || (q.cognitiveLevel ? pct[q.cognitiveLevel] > 0 : allowsUntagged)));
     const wantChapter = mongoose.isValidObjectId(req.body.chapter) ? String(req.body.chapter) : "";
     // The other side of an OR pair may ask for a different chapter; that wins over the preferred chapter.
     const avoid = mongoose.isValidObjectId(req.body.avoidChapter) ? String(req.body.avoidChapter) : "";
     const allowed = avoid && bank.some(q => id(q.chapter) !== avoid) ? bank.filter(q => id(q.chapter) !== avoid) : bank;
     const pool = wantChapter ? allowed.filter(q => id(q.chapter) === wantChapter) : allowed;
-    const list = pool.length ? pool : allowed;
+    // Prefer a replacement of the same cognitive level, so the paper's balance does not drift.
+    const wantLevel = LEVELS.includes(req.body.level) && req.body.anyLevel !== true ? req.body.level : "";
+    const sameLevel = list => (wantLevel ? list.filter(q => q.cognitiveLevel === wantLevel) : list);
+    const list = [pool, allowed].map(sameLevel).find(candidates => candidates.length) || (pool.length ? pool : allowed);
     if (!list.length) fail("No other question is available for this section.", 404);
-    res.json({ success: true, question: publicQuestion(list[Math.floor(Math.random() * list.length)]) });
+    const question = list[Math.floor(Math.random() * list.length)];
+    res.json({ success: true, question: publicQuestion(question), levelChanged: Boolean(wantLevel) && question.cognitiveLevel !== wantLevel });
 };
 
 // Builds the printed layout of every version, for the on-screen preview and for exports.

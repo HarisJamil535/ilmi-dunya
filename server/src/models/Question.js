@@ -1,4 +1,5 @@
 const mongoose = require("mongoose");
+const { LEVELS } = require("../services/cognitive");
 
 const optionSchema = new mongoose.Schema(
     {
@@ -23,6 +24,10 @@ const questionSchema = new mongoose.Schema(
         examYear: { type: Number, min: 1900, max: 2100 },
         examSession: { type: String, enum: ["morning", "evening"] },
         isImportant: { type: Boolean, default: false },
+        // FBISE cognitive level: knowledge, understanding or application. Old questions have none (untagged).
+        // ADMIN ONLY: hidden from every query by default (select: false), so it can never reach a student by
+        // accident. Admin code asks for it with .select("+cognitiveLevel").
+        cognitiveLevel: { type: String, enum: LEVELS, default: undefined, select: false },
         difficulty: { type: String, enum: ["easy", "medium", "hard"], default: "medium" },
         marks: { type: Number, default: 1, min: 0 },
         negativeMarks: { type: Number, default: 0, min: 0 },
@@ -52,6 +57,7 @@ const questionSchema = new mongoose.Schema(
 
 questionSchema.index({ board: 1, class: 1, group: 1, subject: 1, chapter: 1, topic: 1 });
 questionSchema.index({ difficulty: 1, status: 1, type: 1 });
+questionSchema.index({ chapter: 1, contentType: 1, cognitiveLevel: 1 });
 questionSchema.index({ topic: 1, status: 1, contentType: 1, _id: 1 });
 questionSchema.index({ questionText: "text", tags: "text" });
 

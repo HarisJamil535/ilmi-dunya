@@ -2,6 +2,7 @@
 // Everything here is pure (no database), so it is easy to test; the controller supplies the question bank.
 const mongoose = require("mongoose");
 const { fail } = require("./publishing");
+const { LEVELS: COGNITIVE, LABELS: COGNITIVE_LABELS } = require("./cognitive");
 
 const KINDS = ["mcq", "short", "long"];
 const VERSION_LETTERS = ["A", "B", "C", "D"];
@@ -60,6 +61,63 @@ function plainMath(value) {
         .replace(/\\leq?/g, "≤").replace(/\\geq?/g, "≥").replace(/\\neq/g, "≠").replace(/\\approx/g, "≈").replace(/\\infty/g, "∞").replace(/\\circ/g, "°")
         .replace(/\\rightarrow|\\to/g, "→").replace(/\\left|\\right/g, "").replace(/\\,|\\;|\\ /g, " ")
         .replace(/\^\{([^{}]*)\}/g, "^($1)").replace(/_\{([^{}]*)\}/g, "_($1)").replace(/\\([a-zA-Z]+)/g, "$1");
+}
+
+// Cognitive level mix (admin only): how many questions of each FBISE level a paper should have.
+// { mode: "none" | "percent" | "levels", knowledge, understanding, application (whole percents, total 100),
+//   includeUntagged, perSection: { [sectionId]: { knowledge, understanding, application } } }
+// "levels" is the same as "percent" with some levels at 0%: only the chosen levels are used.
+function readPercents(source, label) {
+    const values = {};
+    let sum = 0;
+    for (const level of COGNITIVE) {
+        const value = Number(source?.[level] ?? 0);
+        if (!Number.isFinite(value) || value < 0 || value > 100) fail(`${label}: each cognitive level must be between 0% and 100%.`);
+        values[level] = Math.round(value);
+        sum += values[level];
+    }
+    if (sum !== 100) fail(`${label}: the cognitive level percentages add up to ${sum}%, they must add up to 100%.`);
+    return values;
+}
+function normalizeMix(input, sections) {
+    if (!input || !["percent", "levels"].includes(input.mode)) return { mode: "none", includeUntagged: false, perSection: {} };
+    const mix = { mode: input.mode, ...readPercents(input, "Cognitive level mix"), includeUntagged: Boolean(input.includeUntagged), perSection: {} };
+    for (const section of sections) {
+        if (input.perSection?.[section.id]) mix.perSection[section.id] = readPercents(input.perSection[section.id], `${section.name} cognitive level mix`);
+    }
+    return mix;
+}
+// The mix (percentages) that applies to one section, or null when the paper has none.
+function mixFor(config, section) {
+    const mix = config.options?.cognitiveMix;
+    if (!mix || mix.mode === "none") return null;
+    return mix.perSection?.[section.id] || { knowledge: mix.knowledge, understanding: mix.understanding, application: mix.application };
+}
+// Shares n questions between the levels by their ideal (fractional) amounts, largest remainders first.
+function shareOut(n, ideal) {
+    const result = {};
+    let sum = 0;
+    for (const level of COGNITIVE) { result[level] = Math.max(0, Math.floor(ideal[level] + 1e-9)); sum += result[level]; }
+    let diff = n - sum;
+    const order = COGNITIVE.filter(level => ideal[level] > 0).sort((a, b) => (ideal[b] - result[b]) - (ideal[a] - result[a]));
+    while (diff > 0 && order.length) for (const level of order) { if (diff <= 0) break; result[level] += 1; diff -= 1; }
+    while (diff < 0) { const level = [...COGNITIVE].sort((a, b) => result[b] - result[a])[0]; if (result[level] <= 0) break; result[level] -= 1; diff += 1; }
+    return result;
+}
+// How many questions of each level every section should have. The rounding left over by one section is carried to
+// the next, so the paper as a whole stays close to the chosen percentages. Sections without a mix are not listed.
+function levelTargets(config) {
+    const out = new Map();
+    const carry = Object.fromEntries(COGNITIVE.map(level => [level, 0]));
+    for (const section of config.sections) {
+        const pct = mixFor(config, section);
+        if (!pct) continue;
+        const ideal = Object.fromEntries(COGNITIVE.map(level => [level, pct[level] > 0 ? section.total * pct[level] / 100 + carry[level] : 0]));
+        const counts = shareOut(section.total, ideal);
+        for (const level of COGNITIVE) carry[level] = pct[level] > 0 ? ideal[level] - counts[level] : 0;
+        out.set(section.id, counts);
+    }
+    return out;
 }
 
 // Checks a pattern and returns a clean copy. Throws a 400 with a clear message when something is wrong.
@@ -129,7 +187,7 @@ function normalizeConfig(input = {}) {
             subjectiveNewPage: Boolean(input.layout?.subjectiveNewPage),
         },
         versions: input.layout?.mode === "tear" ? ["A", "B"] : versions.length ? versions.sort() : ["A"],
-        options: { importantFirst: input.options?.importantFirst !== false, avoidRepeats: Boolean(input.options?.avoidRepeats), difficulty: ["mixed", "easy", "hard"].includes(input.options?.difficulty) ? input.options.difficulty : "mixed" },
+        options: { importantFirst: input.options?.importantFirst !== false, avoidRepeats: Boolean(input.options?.avoidRepeats), difficulty: ["mixed", "easy", "hard"].includes(input.options?.difficulty) ? input.options.difficulty : "mixed", cognitiveMix: normalizeMix(input.options?.cognitiveMix, sections) },
     };
 }
 
@@ -177,6 +235,28 @@ function generateSelection(config, bank, { seed = "paper", exclude = new Set(), 
         return Boolean(info) && (!info.topics.length || info.topics.includes(idOf(question.topic)));
     };
     const pool = bank.filter(inScope);
+    // Cognitive level mix (only when the teacher chose one). Without it nothing below changes.
+    const targets = levelTargets(config);
+    const includeUntagged = Boolean(config.options.cognitiveMix?.includeUntagged);
+    const levelOf = question => question.cognitiveLevel || "";
+    const bankById = new Map(bank.map(question => [idOf(question), question]));
+    const eligible = (question, section) => {
+        const pct = mixFor(config, section);
+        if (!pct) return true;
+        const level = levelOf(question);
+        return level ? pct[level] > 0 : includeUntagged;
+    };
+    const tallyOf = slots => {
+        const counts = { knowledge: 0, understanding: 0, application: 0, untagged: 0 };
+        for (const slot of slots) for (const questionId of slot.questions || []) { const question = bankById.get(idOf(questionId)); if (question) counts[levelOf(question) || "untagged"] += 1; }
+        return counts;
+    };
+    const mixWarnings = (section, wanted, got) => {
+        for (const level of COGNITIVE) {
+            if (wanted[level] > got[level]) warnings.push({ sectionId: section.id, message: `${section.name}: ${COGNITIVE_LABELS[level]} needs ${wanted[level]} but only ${got[level]} could be picked (${wanted[level] - got[level]} short). Other levels filled the gap. Add more ${COGNITIVE_LABELS[level]} questions to the bank or lower its share.` });
+        }
+        if (got.untagged) warnings.push({ sectionId: section.id, message: `${section.name}: ${got.untagged} untagged question${got.untagged > 1 ? "s were" : " was"} used because you allowed untagged questions.` });
+    };
     const rank = { easy: 0, medium: 1, hard: 2 };
     const order = list => {
         const base = config.options.importantFirst ? [...shuffled(list.filter(q => q.isImportant), random), ...shuffled(list.filter(q => !q.isImportant), random)] : shuffled(list, random);
@@ -201,7 +281,9 @@ function generateSelection(config, bank, { seed = "paper", exclude = new Set(), 
         if (section.kind === "mcq") {
             const slots = [...kept];
             let have = kept.reduce((sum, slot) => sum + slot.questions.length, 0);
-            const candidates = pool.filter(q => q.contentType === "mcq" && !used.has(idOf(q)));
+            const candidates = pool.filter(q => q.contentType === "mcq" && !used.has(idOf(q)) && eligible(q, section));
+            const mcqTarget = targets.get(section.id);
+            const got = tallyOf(kept);
             // A scenario and its questions are one unit and are never split.
             const units = new Map();
             for (const q of candidates) {
@@ -217,12 +299,35 @@ function generateSelection(config, bank, { seed = "paper", exclude = new Set(), 
                 const questions = unit.scenario ? [...unit.questions].sort((a, b) => idOf(a).localeCompare(idOf(b))) : unit.questions;
                 if (questions.length > limit) return false;
                 slots.push({ scenario: unit.scenario || "", questions: questions.map(idOf) });
-                questions.forEach(q => used.add(idOf(q)));
+                questions.forEach(q => { used.add(idOf(q)); got[levelOf(q) || "untagged"] += 1; });
                 consume("mcq", unit.chapter, questions.length);
                 have += questions.length;
                 return true;
             };
-            for (const info of chapterInfo.values()) {
+            if (mcqTarget) {
+                // Level mix: always work on the level that is furthest from its target, taking its questions from the
+                // chapters that still owe questions (largest first). A scenario unit counts for every level it holds.
+                const lists = new Map();
+                for (const unit of units.values()) for (const level of new Set(unit.questions.map(q => levelOf(q) || "untagged"))) { const key = `${unit.chapter}|${level}`; lists.set(key, [...(lists.get(key) || []), unit]); }
+                for (const [key, list] of lists) lists.set(key, order(list));
+                const missing = level => Math.max(0, mcqTarget[level] - got[level]);
+                for (;;) {
+                    if (have >= section.total) break;
+                    const levels = COGNITIVE.filter(level => missing(level) > 0).sort((a, b) => missing(b) - missing(a));
+                    let done = false;
+                    for (const level of levels) {
+                        const infos = [...chapterInfo.values()].sort((a, b) => (quota.get(b.chapter) || 0) - (quota.get(a.chapter) || 0));
+                        for (const info of infos) {
+                            const unit = (lists.get(`${info.chapter}|${level}`) || []).find(candidate => !candidate.taken && candidate.questions.length <= section.total - have);
+                            if (!unit) continue;
+                            const before = have;
+                            if (take(unit, section.total - have)) { unit.taken = true; quota.set(info.chapter, Math.max(0, (quota.get(info.chapter) || 0) - (have - before))); done = true; break; }
+                        }
+                        if (done) break;
+                    }
+                    if (!done) break;
+                }
+            } else for (const info of chapterInfo.values()) {
                 let target = quota.get(info.chapter) || 0;
                 for (const unit of order(byChapter.get(info.chapter) || []).map(unit => unit)) {
                     if (target <= 0) break;
@@ -237,14 +342,16 @@ function generateSelection(config, bank, { seed = "paper", exclude = new Set(), 
                     if (take(unit, section.total - have)) unit.taken = true;
                 }
             }
-            if (have < section.total) warnings.push({ sectionId: section.id, message: `${section.name}: only ${have} of ${section.total} MCQs are available in the chosen chapters. Add more chapters or lower the number.` });
+            if (have < section.total) warnings.push({ sectionId: section.id, message: `${section.name}: only ${have} of ${section.total} MCQs are available in the chosen chapters${mcqTarget ? " for the chosen cognitive levels" : ""}. Add more chapters or lower the number.` });
+            if (mcqTarget) mixWarnings(section, mcqTarget, tallyOf(slots));
             selection[section.id] = slots;
         } else {
             const wantType = section.kind === "short" ? "short_question" : "long_question";
             const per = section.choice ? 2 : 1;
             const rule = section.choice ? section.choiceRule : "any";
             const slots = [...kept];
-            const candidates = pool.filter(q => q.contentType === wantType && !used.has(idOf(q)));
+            const candidates = pool.filter(q => q.contentType === wantType && !used.has(idOf(q)) && eligible(q, section));
+            const writtenTarget = targets.get(section.id);
             const byChapter = new Map();
             for (const q of candidates) byChapter.set(idOf(q.chapter), [...(byChapter.get(idOf(q.chapter)) || []), q]);
             const need = section.total - slots.length;
@@ -254,7 +361,38 @@ function generateSelection(config, bank, { seed = "paper", exclude = new Set(), 
             const wanted = need * per;
             const quota = allocate(Math.floor(wanted / unit), groupsFor(section.kind, chapter => Math.floor(Math.min((byChapter.get(chapter) || []).length, spread ? need : Infinity) / unit)));
             const chosen = [];
-            for (const info of chapterInfo.values()) {
+            if (writtenTarget) {
+                // Level mix: every slot holds `per` questions, so each level's target is scaled by it.
+                const got = tallyOf(slots);
+                const goal = Object.fromEntries(COGNITIVE.map(level => [level, writtenTarget[level] * per]));
+                const lists = new Map();
+                for (const [chapterId, list] of byChapter) for (const level of new Set(list.map(q => levelOf(q) || "untagged"))) lists.set(`${chapterId}|${level}`, order(list.filter(q => (levelOf(q) || "untagged") === level)));
+                const owed = new Map([...chapterInfo.keys()].map(chapterId => [chapterId, (quota.get(chapterId) || 0) * unit]));
+                const missing = level => Math.max(0, goal[level] - got[level]);
+                for (;;) {
+                    if (chosen.length >= wanted) break;
+                    const levels = COGNITIVE.filter(level => missing(level) > 0).sort((a, b) => missing(b) - missing(a));
+                    let done = false;
+                    for (const level of levels) {
+                        const chapters = [...chapterInfo.keys()].sort((a, b) => (owed.get(b) || 0) - (owed.get(a) || 0));
+                        for (const chapterId of chapters) {
+                            const list = lists.get(`${chapterId}|${level}`) || [];
+                            const picked = list.shift();
+                            if (!picked) continue;
+                            const own = byChapter.get(chapterId) || [];
+                            own.splice(own.indexOf(picked), 1);
+                            chosen.push(picked);
+                            got[level] += 1;
+                            owed.set(chapterId, Math.max(0, (owed.get(chapterId) || 0) - 1));
+                            consume(section.kind, chapterId, 1);
+                            done = true;
+                            break;
+                        }
+                        if (done) break;
+                    }
+                    if (!done) break;
+                }
+            } else for (const info of chapterInfo.values()) {
                 const list = order(byChapter.get(info.chapter) || []);
                 const count = (quota.get(info.chapter) || 0) * unit;
                 chosen.push(...list.splice(0, count));
@@ -293,6 +431,7 @@ function generateSelection(config, bank, { seed = "paper", exclude = new Set(), 
             if (crossed) warnings.push({ sectionId: section.id, message: `${section.name}: ${crossed} OR pair${crossed > 1 ? "s" : ""} could not use different chapters. Choose more chapters or give each chapter fewer questions.` });
             for (const group of shuffled(groups, random).slice(0, need)) { slots.push({ questions: group.map(idOf) }); group.forEach(q => used.add(idOf(q))); }
             if (slots.length < section.total) warnings.push({ sectionId: section.id, message: `${section.name}: only ${slots.length} of ${section.total} ${section.kind} questions${section.choice ? " (with choices)" : ""} are available in the chosen chapters.` });
+            if (writtenTarget) mixWarnings(section, Object.fromEntries(COGNITIVE.map(level => [level, writtenTarget[level] * per])), tallyOf(slots));
             selection[section.id] = slots;
         }
     }
@@ -369,4 +508,4 @@ const styleOf = (layout = {}) => ({
     credit: layout.credit !== false,
 });
 
-module.exports = { styleOf, hashSeed, normalizeConfig, generateSelection, buildPaper, allocate, plainMath, rng, shuffled, totalMarks, sectionMarks, KINDS, VERSION_LETTERS, MAX_QUESTIONS };
+module.exports = { levelTargets, mixFor, styleOf, hashSeed, normalizeConfig, generateSelection, buildPaper, allocate, plainMath, rng, shuffled, totalMarks, sectionMarks, KINDS, VERSION_LETTERS, MAX_QUESTIONS };

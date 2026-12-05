@@ -47,18 +47,18 @@ const file = (buffer, originalname) => ({ buffer, originalname });
 const section = (result, kind) => result.sections.find((s) => s.kind === kind);
 
 const TOPICS = [["Topic Number", "Topic Name", "Description", "YouTube Link"], ["1.2", "Forces", "About forces", ""], ["1.3", "Motion", "", "www.youtube.com/watch?v=abc"], ["1.1", "Existing topic", "", ""], ["9.9", "Example: delete me", "", ""]];
-const MCQS = [["Topic", "Question", "Option A", "Option B", "Option C", "Option D", "Correct Answer", "Explanation"],
-    ["1.2", "What is the unit of force?", "Joule", "Newton", "Watt", "Pascal", "B", "SI unit"],
-    ["", "Force is a ... quantity", "scalar", "vector", "", "", "option b", ""],
-    ["Motion", "Speed is distance over ...", "time", "mass", "", "", "A", ""],
-    ["4.4", "Unknown topic question", "a", "b", "", "", "A", ""],
-    ["1.2", "What is the unit of force?", "Joule", "Newton", "Watt", "Pascal", "B", ""],
-    ["1.3", "Broken answer", "a", "b", "", "", "D", ""],
-    ["1.3", "قوت کی اکائی کیا ہے؟", "نیوٹن", "جول", "", "", "1", ""]];
-const SCENARIO = [["Topic", "Scenario", "Question", "Option A", "Option B", "Option C", "Option D", "Correct Answer"],
-    ["1.3", "A student pushes a trolley along a smooth floor.", "What speeds it up?", "A push", "Nothing", "", "", "A"],
-    ["", "", "What slows it down?", "Friction", "Nothing", "", "", "A"]];
-const SHORT = [["Topic", "Question", "Important"], ["", "Define force.", "yes"], ["Forces", "State Newton's first law.", ""], ["1.2", "Define force.", "yes"]];
+const MCQS = [["Topic", "Question", "Option A", "Option B", "Option C", "Option D", "Correct Answer", "Explanation", "Cognitive Level"],
+    ["1.2", "What is the unit of force?", "Joule", "Newton", "Watt", "Pascal", "B", "SI unit", "Knowledge"],
+    ["", "Force is a ... quantity", "scalar", "vector", "", "", "option b", "", "understanding"],
+    ["Motion", "Speed is distance over ...", "time", "mass", "", "", "A", "", "APPLICATION"],
+    ["4.4", "Unknown topic question", "a", "b", "", "", "A", "", "Knowledge"],
+    ["1.2", "What is the unit of force?", "Joule", "Newton", "Watt", "Pascal", "B", "", "understanding"],
+    ["1.3", "Broken answer", "a", "b", "", "", "D", "", "APPLICATION"],
+    ["1.3", "قوت کی اکائی کیا ہے؟", "نیوٹن", "جول", "", "", "1", "", "Knowledge"]];
+const SCENARIO = [["Topic", "Scenario", "Question", "Option A", "Option B", "Option C", "Option D", "Correct Answer", "Cognitive Level"],
+    ["1.3", "A student pushes a trolley along a smooth floor.", "What speeds it up?", "A push", "Nothing", "", "", "A", "Knowledge"],
+    ["", "", "What slows it down?", "Friction", "Nothing", "", "", "A", "understanding"]];
+const SHORT = [["Topic", "Question", "Cognitive Level", "Important"], ["", "Define force.", "Knowledge", "yes"], ["Forces", "State Newton's first law.", "Knowledge", ""], ["1.2", "Define force.", "Knowledge", "yes"]];
 
 test("chapter pack: one workbook adds topics, then MCQs, scenario MCQs and short questions; missing tabs are skipped", async () => {
     const db = fakeDb({ topics: [{ _id: id(), name: "Existing topic", topicNumber: "1.1" }] });
