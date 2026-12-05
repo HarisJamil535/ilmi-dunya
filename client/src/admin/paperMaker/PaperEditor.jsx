@@ -14,6 +14,9 @@ import SubjectPicker from "./SubjectPicker";
 import PaperPreview from "./PaperPreview";
 import PaperStyle from "./PaperStyle";
 import QuestionPicker from "./QuestionPicker";
+import { BalanceBar, CognitiveMixPanel } from "./CognitiveMix";
+import { mixOf, mixProblem } from "./cognitiveMix";
+import { LevelBadge } from "../components/CognitiveLevel";
 import { Button, Field, Pill, Stepper, Toggle, card, input } from "./ui";
 import { KIND_LABEL, TEMPLATES, newConfig, questionsInSlots, sectionMarks, sectionsFromTemplate, templateLayout, totalMarks } from "./paperDefaults";
 import "./paper-maker.css";
@@ -159,14 +162,16 @@ export default function PaperEditor() {
   const repick = (sectionId) => { const { [sectionId]: gone, ...others } = selection; void gone; generate(true, others, `repick-${sectionId}`); };
   // The chapter the other side of an OR pair uses, so a new question can avoid it when the section asks for different chapters.
   const otherSide = (section, slot, qIndex) => (section.choice && (section.choiceRule || "different") === "different" ? bank.questions[slot.questions.find((_, i) => i !== qIndex)]?.chapter : "") || undefined;
-  const swap = async (sectionId, slotIndex, qIndex) => {
+  const LEVEL_LABEL = { knowledge: "Knowledge", understanding: "Understanding", application: "Application" };
+  const swap = async (sectionId, slotIndex, qIndex, anyLevel = false) => {
     const section = config.sections.find((s) => s.id === sectionId);
     const slot = selection[sectionId][slotIndex];
     setBusy(`swap-${sectionId}-${slotIndex}-${qIndex}`);
     try {
       const old = bank.questions[slot.questions[qIndex]];
-      const { data } = await axiosInstance.post("/papers/suggest", { config, sectionId, exclude: usedIds(), chapter: old?.chapter, avoidChapter: otherSide(section, slot, qIndex) });
+      const { data } = await axiosInstance.post("/papers/suggest", { config, sectionId, exclude: usedIds(), chapter: old?.chapter, avoidChapter: otherSide(section, slot, qIndex), level: old?.cognitiveLevel || undefined, anyLevel: anyLevel || undefined });
       remember([data.question]);
+      if (data.levelChanged) setNotice({ type: "error", text: `No other ${LEVEL_LABEL[old?.cognitiveLevel] || ""} question was available, so a ${LEVEL_LABEL[data.question.cognitiveLevel] || "different-level"} one was used. Check the cognitive balance.` });
       setSelection((current) => ({ ...current, [sectionId]: current[sectionId].map((s, i) => (i === slotIndex ? { ...s, questions: s.questions.map((q, j) => (j === qIndex ? data.question._id : q)) } : s)) })); touch();
     } catch (err) { setNotice({ type: "error", text: err.response?.data?.message || "No other question is available." }); } finally { setBusy(""); }
   };
@@ -235,7 +240,8 @@ export default function PaperEditor() {
     return [...rows.entries()].map(([chapterId, row]) => ({ chapterId, ...row, marks: Math.round(row.marks * 10) / 10 }));
   }, [selection, bank.questions, config.sections]);
 
-  const readyForQuestions = Boolean(subjectId && config.scope.chapters.length && config.sections.length);
+  const mixError = mixProblem(mixOf(config));
+  const readyForQuestions = Boolean(subjectId && config.scope.chapters.length && config.sections.length && !mixError);
   const goTo = (next) => { if (next === 1 && !Object.keys(selection).length && !autoPicked.current) { autoPicked.current = true; generate(false); } setStep(next); window.scrollTo({ top: 0, behavior: "smooth" }); };
 
   // ---- Saving, preview, downloads.
@@ -384,7 +390,11 @@ export default function PaperEditor() {
         {outline?.urduQuestions > 0 && <p className="mt-3 rounded-xl bg-amber-50 p-3 text-xs font-semibold text-amber-800">{outline.urduQuestions} Urdu questions are left out because Urdu printing is not available yet.</p>}
       </Section>
 
-      <Section number={5} title="Look and watermark" hint="Choose the font, text size and spacing, and add a watermark if you like. You can also turn off the “Prepared by IlmiDunya” line at the bottom.">
+      <Section number={5} title="Cognitive level mix" hint="Optional. Decide how many questions of each FBISE level (Knowledge, Understanding, Application) the paper gets. The level is never printed on the paper." aside={mixOf(config).mode !== "none" && !mixProblem(mixOf(config)) ? <Pill tone="violet">Mix on</Pill> : null}>
+        <CognitiveMixPanel config={config} outline={outline} edit={edit} />
+      </Section>
+
+      <Section number={6} title="Look and watermark" hint="Choose the font, text size and spacing, and add a watermark if you like. You can also turn off the “Prepared by IlmiDunya” line at the bottom.">
         <PaperStyle layout={config.layout} setLayout={setLayout} uploading={busy === "mark"} onUpload={(file, done) => uploadImage(file, done, "mark")} />
       </Section>
 
@@ -415,6 +425,7 @@ export default function PaperEditor() {
         <p className="text-xs text-slate-500">Swap a question with the arrow, move it up or down, remove it, add one from the bank, or write your own.</p>
       </div>
       {warnings.map((w) => <AdminAlert key={w.message} type="error">{w.message}</AdminAlert>)}
+      <BalanceBar config={config} selection={selection} questions={bank.questions} />
       {busy === "generate" && !Object.keys(selection).length && <AdminLoader label="Picking questions..." />}
       {config.sections.map((section) => { const slots = selection[section.id] || []; const have = questionsInSlots(slots); const needs = section.kind === "mcq" ? section.total : section.total * (section.choice ? 2 : 1);
         return <div key={section.id} className={card}>
@@ -432,10 +443,11 @@ export default function PaperEditor() {
                   <div className={either ? "rounded-xl border border-slate-100 bg-slate-50/60 p-2.5" : ""}>
                     {either && <p className="mb-1 text-[11px] font-black uppercase tracking-wide text-slate-400">{qIndex === 0 ? "Question (a)" : "OR question (b)"}</p>}
                     <p className="text-sm font-semibold text-slate-800">{q ? q.questionText : "Question unavailable"}</p>
-                    <p className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">{q?.isCustom && <Pill tone="violet">Your question</Pill>}{repeated.has(qid) && <Pill tone="amber">Repeated in paper</Pill>}{q?.chapter && outline && <span className="text-slate-400">{chapterName(q.chapter)}</span>}</p>
+                    <p className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">{q?.isCustom && <Pill tone="violet">Your question</Pill>}{q && !q.isCustom && <LevelBadge level={q.cognitiveLevel} className="!px-2 !py-0.5 !text-[11px]" />}{repeated.has(qid) && <Pill tone="amber">Repeated in paper</Pill>}{q?.chapter && outline && <span className="text-slate-400">{chapterName(q.chapter)}</span>}</p>
                     {q?.contentType === "mcq" && <p className="mt-1.5 flex flex-wrap gap-1.5 text-xs">{q.options.map((o) => <span key={o.key} className={`rounded-md px-2 py-0.5 ${o.key === q.correctOption ? "bg-emerald-50 font-black text-emerald-700" : "bg-slate-50 text-slate-500"}`}>{o.key}. {o.text}</span>)}</p>}
                     {!slot.scenario && <div className="mt-2.5 flex flex-wrap gap-1.5">
-                      {!q?.isCustom && <ActionButton icon={RefreshCw} label="Swap" spinning={busy === `swap-${section.id}-${slotIndex}-${qIndex}`} disabled={Boolean(busy)} onClick={() => swap(section.id, slotIndex, qIndex)} />}
+                      {!q?.isCustom && <ActionButton icon={RefreshCw} label={q?.cognitiveLevel ? "Swap (same level)" : "Swap"} spinning={busy === `swap-${section.id}-${slotIndex}-${qIndex}`} disabled={Boolean(busy)} onClick={() => swap(section.id, slotIndex, qIndex)} />}
+                      {!q?.isCustom && q?.cognitiveLevel && <ActionButton icon={Shuffle} label="Swap (any level)" disabled={Boolean(busy)} onClick={() => swap(section.id, slotIndex, qIndex, true)} />}
                       <ActionButton icon={Library} label="From bank" onClick={() => setPicker({ sectionId: section.id, slotIndex, qIndex })} />
                       <ActionButton icon={PenLine} label={q?.isCustom ? "Edit" : "Write my own"} onClick={() => setWriter(q?.isCustom ? { section, existing: q } : { section, slotIndex, qIndex })} />
                       <ActionButton icon={Trash2} tone="danger" label="Delete" onClick={() => removeQuestion(section.id, slotIndex, qIndex)} />

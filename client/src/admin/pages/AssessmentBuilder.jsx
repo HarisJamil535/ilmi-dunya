@@ -7,6 +7,8 @@ import SmartSelect from "../../shared/CustomSelect";
 import { DeleteButton } from "../components/AdminUI";
 import DeleteConfirmationModal from "../components/DeleteConfirmationModal";
 import MathText from "../../shared/MathText";
+import { LevelBadge } from "../components/CognitiveLevel";
+import { LEVELS, LEVEL_OPTIONS } from "../components/cognitiveLevels";
 import { Link } from "react-router-dom";
 
 const Field = ({ label, helper, children }) => (
@@ -75,7 +77,7 @@ const AssessmentBuilder = () => {
   const [questionPages, setQuestionPages] = useState(1);
   const [loadingQuestions, setLoadingQuestions] = useState(false);
   const [selected, setSelected] = useState([]);
-  const [questionFilters, setQuestionFilters] = useState({ search: "", difficulty: "", type: "" });
+  const [questionFilters, setQuestionFilters] = useState({ search: "", difficulty: "", type: "", cognitive: "" });
   const [assessmentToArchive, setAssessmentToArchive] = useState(null);
   const [assessments, setAssessments] = useState([]);
   const [editingId, setEditingId] = useState("");
@@ -157,6 +159,7 @@ const AssessmentBuilder = () => {
       if (questionFilters.search.trim()) params.set("search", questionFilters.search.trim());
       if (questionFilters.difficulty) params.set("difficulty", questionFilters.difficulty);
       if (questionFilters.type) params.set("type", questionFilters.type);
+      if (questionFilters.cognitive) params.set("cognitive", questionFilters.cognitive);
       params.set("status", "published");
       setLoadingQuestions(true);
       setQuestions([]);
@@ -173,6 +176,12 @@ const AssessmentBuilder = () => {
     return () => controller.abort();
   }, [board, classId, group, subject, chapter, topic, form.type, questionFilters, questionPage]);
 
+  // How many of the picked MCQs are at each cognitive level (admin only).
+  const levelCounts = useMemo(() => {
+    const counts = { knowledge: 0, understanding: 0, application: 0, untagged: 0 };
+    for (const id of selected) counts[questionCache[id]?.cognitiveLevel || "untagged"] += 1;
+    return counts;
+  }, [selected, questionCache]);
   const totalMarks = useMemo(
     () => selected.reduce((sum, id) => sum + (questionCache[id]?.marks || 1), 0),
     [selected, questionCache]
@@ -278,7 +287,7 @@ const AssessmentBuilder = () => {
         startsAt: toLocalInput(draft.startsAt),
         endsAt: toLocalInput(draft.endsAt),
       }));
-      setQuestionFilters({ search: "", difficulty: "", type: "" });
+      setQuestionFilters({ search: "", difficulty: "", type: "", cognitive: "" });
       setQuestionCache((current) => ({ ...current, ...Object.fromEntries((draft.questions || []).filter((item) => item.question?._id).map((item) => [String(item.question._id), { ...item.question, marks: item.marks }])) }));
       setSelected((draft.questions || []).map((item) => String(item.question?._id || item.question)));
       setEditingId(draft._id);
@@ -333,12 +342,15 @@ const AssessmentBuilder = () => {
             <div className="mt-6">
               <h2 className="mb-1 text-sm font-black uppercase tracking-wider text-slate-700">Add from Question Bank</h2>
               <p className="mb-3 text-xs leading-5 text-slate-500">Matching saved MCQs appear here. Publish this test when it is ready for students.</p>
-              <div className="mb-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              <div className="mb-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                 <Field label="Find a question">
                   <input value={questionFilters.search} onChange={(event) => setQuestionFilters((current) => ({ ...current, search: event.target.value }))} placeholder="Search question text" className="min-h-11 w-full rounded-xl border border-slate-200 px-3 text-sm" />
                 </Field>
                 <Field label="Difficulty">
                   <SmartSelect value={questionFilters.difficulty} onChange={(value) => setQuestionFilters((current) => ({ ...current, difficulty: value }))} options={[{ value: "easy", label: "Easy" }, { value: "medium", label: "Medium" }, { value: "hard", label: "Hard" }]} placeholder="Any difficulty" />
+                </Field>
+                <Field label="Cognitive level">
+                  <SmartSelect value={questionFilters.cognitive} onChange={(value) => setQuestionFilters((current) => ({ ...current, cognitive: value }))} options={[...LEVEL_OPTIONS, { value: "untagged", label: "Untagged" }]} placeholder="Any level" />
                 </Field>
                 <Field label="MCQ format">
                   <SmartSelect value={questionFilters.type} onChange={(value) => setQuestionFilters((current) => ({ ...current, type: value }))} options={[{ value: "standard_mcq", label: "Standard MCQ" }, { value: "scenario_mcq", label: "Scenario MCQ" }]} placeholder="Any format" />
@@ -358,7 +370,7 @@ const AssessmentBuilder = () => {
                   <button key={question._id} type="button" onClick={() => toggleQuestion(question._id)} className={`w-full rounded-2xl border p-4 text-left transition ${selected.includes(question._id) ? "border-primary-muted bg-primary-soft" : "border-slate-200 bg-white hover:bg-slate-50"}`}>
                     <p className="font-black text-slate-900"><MathText text={question.questionText} /></p>
                     {question.imageUrls?.[0] && <img src={question.imageUrls[0]} alt={question.imageAlt || "Question diagram"} className="mt-2 max-h-28 max-w-full rounded-lg border border-slate-200 object-contain" loading="lazy" />}
-                    <p className="mt-1 text-xs font-bold uppercase text-slate-400">{question.difficulty} · {question.marks} marks</p>
+                    <p className="mt-1 flex flex-wrap items-center gap-2 text-xs font-bold uppercase text-slate-400">{question.difficulty} · {question.marks} marks <LevelBadge level={question.cognitiveLevel} className="!px-2 !py-0.5 !text-[11px] !normal-case" /></p>
                   </button>
                 ))}
               </div>
@@ -376,6 +388,11 @@ const AssessmentBuilder = () => {
               <span className="rounded-2xl bg-slate-50 p-4 text-sm font-black">{selected.length}<br /><small>Questions</small></span>
               <span className="rounded-2xl bg-slate-50 p-4 text-sm font-black">{totalMarks}<br /><small>Marks</small></span>
             </div>
+            {selected.length > 0 && <div className="mt-3 rounded-2xl bg-slate-50 p-3" aria-label="Cognitive balance of the selected MCQs">
+              <p className="mb-2 text-xs font-black uppercase tracking-wide text-slate-500">Cognitive balance (admin only)</p>
+              <div className="flex h-2.5 w-full overflow-hidden rounded-full bg-slate-200">{[...LEVELS.map((level) => ({ key: level.value, bar: level.bar })), { key: "untagged", bar: "bg-slate-400" }].map((row) => levelCounts[row.key] ? <span key={row.key} className={`${row.bar} h-full`} style={{ width: `${levelCounts[row.key] / selected.length * 100}%` }} /> : null)}</div>
+              <div className="mt-2 flex flex-wrap gap-1.5 text-xs font-black">{LEVELS.map((level) => <span key={level.value} className={`rounded-full px-2 py-0.5 ring-1 ring-inset ${level.tone}`}>{level.label} {levelCounts[level.value]}</span>)}{levelCounts.untagged > 0 && <span className="rounded-full bg-slate-100 px-2 py-0.5 text-slate-500 ring-1 ring-inset ring-slate-200">Untagged {levelCounts.untagged}</span>}</div>
+            </div>}
             <div className="mt-4">
               <Field label="Test time" helper={timingMode === "per_question" ? `Each MCQ gets this many seconds (${selected.length} MCQs = ${Math.ceil(selected.length * (Number(form.secondsPerQuestion) || 0) / 60)} min).` : "Total time for the whole test, in minutes. Shorter sets students pick get a matching share."}>
                 <div className="mb-2 flex gap-1 rounded-xl bg-slate-100 p-1" role="radiogroup" aria-label="Timing type">

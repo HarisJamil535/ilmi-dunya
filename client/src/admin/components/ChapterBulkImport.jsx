@@ -3,6 +3,7 @@ import { AlertTriangle, CheckCircle2, FileSpreadsheet, Loader2, Trash2, UploadCl
 import axiosInstance from "@/api/axios";
 import SmartSelect from "../../shared/CustomSelect";
 import { IMPORT_KINDS, detectKind, isWrittenKind, matchTopic } from "./chapterImportMatching";
+import { DefaultLevelSelect } from "./CognitiveLevel";
 
 const COMMIT_BATCH = 150;
 let nextId = 0;
@@ -24,6 +25,7 @@ const summaryText = (file) => {
 export default function ChapterBulkImport({ context, chapter, topics, onImported }) {
   const [files, setFiles] = useState([]);
   const [defaultKind, setDefaultKind] = useState("standard_mcq");
+  const [defaultLevel, setDefaultLevel] = useState("");
   const [dragging, setDragging] = useState(false);
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState(null);
@@ -31,7 +33,7 @@ export default function ChapterBulkImport({ context, chapter, topics, onImported
 
   const patch = (id, changes) => setFiles((current) => current.map((file) => file.id === id ? { ...file, ...changes } : file));
 
-  const check = async (file) => {
+  const check = async (file, level = defaultLevel) => {
     if (isWrittenKind(file.kind) && !file.topic) {
       patch(file.id, { phase: "needs-topic", rows: [], valid: 0, invalid: 0 });
       return;
@@ -42,6 +44,7 @@ export default function ChapterBulkImport({ context, chapter, topics, onImported
       data.append("file", file.file);
       data.append("context", JSON.stringify({ ...context, topic: file.topic || "" }));
       data.append("kind", file.kind);
+      if (level) data.append("defaultLevel", level);
       const response = await axiosInstance.post("/questions/import/preview", data, { headers: { "Content-Type": "multipart/form-data" } });
       const preview = response.data.preview || [];
       patch(file.id, {
@@ -67,6 +70,13 @@ export default function ChapterBulkImport({ context, chapter, topics, onImported
     setFiles((current) => [...current, ...added]);
     // A few at a time keeps the server responsive for everyone else.
     for (let index = 0; index < added.length; index += 3) await Promise.all(added.slice(index, index + 3).map(check));
+  };
+
+  // A new default level: every file that is not imported yet is checked again with it.
+  const changeDefaultLevel = (value) => {
+    setDefaultLevel(value);
+    setResult(null);
+    files.filter((file) => file.phase !== "done" && file.phase !== "importing").forEach((file) => check(file, value));
   };
 
   const change = (file, changes) => {
@@ -119,6 +129,11 @@ export default function ChapterBulkImport({ context, chapter, topics, onImported
         {[`${topics[0]?.topicNumber || "2.1"} MCQs.xlsx`, `${topics[0]?.topicNumber || "2.1"} short.xlsx`, `${topics[1]?.topicNumber || "2.2"} long.xlsx`, `${topics[1]?.topicNumber || "2.2"} scenario.xlsx`].map((example) => <span key={example} className="rounded-lg bg-white px-2 py-1 font-bold text-primary-dark ring-1 ring-primary/15">{example}</span>)}
       </div>
       <p className="mt-2 text-xs text-slate-500">Check the matches below before importing; you can change any topic or type. Questions already in the question bank are skipped, so uploading a file again is safe.</p>
+    </div>
+
+    <div className="grid gap-3 sm:grid-cols-2">
+      <DefaultLevelSelect value={defaultLevel} disabled={running} onChange={changeDefaultLevel} />
+      <p className="self-center rounded-xl bg-amber-50 p-3 text-xs font-bold leading-5 text-amber-800">Every question needs a cognitive level (Knowledge, Understanding or Application). Use a <b>cognitive_level</b> column in the Excel file, or choose a default here. Rows without a level are skipped until fixed.</p>
     </div>
 
     <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_220px] sm:items-end">
