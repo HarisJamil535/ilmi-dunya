@@ -15,6 +15,7 @@ import PaperPreview from "./PaperPreview";
 import PaperStyle from "./PaperStyle";
 import QuestionPicker from "./QuestionPicker";
 import { BalanceBar, CognitiveMixPanel } from "./CognitiveMix";
+import TosPanel from "./TosPanel";
 import { mixOf, mixProblem } from "./cognitiveMix";
 import { LevelBadge } from "../components/CognitiveLevel";
 import { Button, Field, Pill, Stepper, Toggle, card, input } from "./ui";
@@ -240,7 +241,7 @@ export default function PaperEditor() {
     return [...rows.entries()].map(([chapterId, row]) => ({ chapterId, ...row, marks: Math.round(row.marks * 10) / 10 }));
   }, [selection, bank.questions, config.sections]);
 
-  const mixError = mixProblem(mixOf(config));
+  const mixError = mixProblem(mixOf(config), config.sections);
   const readyForQuestions = Boolean(subjectId && config.scope.chapters.length && config.sections.length && !mixError);
   const goTo = (next) => { if (next === 1 && !Object.keys(selection).length && !autoPicked.current) { autoPicked.current = true; generate(false); } setStep(next); window.scrollTo({ top: 0, behavior: "smooth" }); };
 
@@ -390,7 +391,7 @@ export default function PaperEditor() {
         {outline?.urduQuestions > 0 && <p className="mt-3 rounded-xl bg-amber-50 p-3 text-xs font-semibold text-amber-800">{outline.urduQuestions} Urdu questions are left out because Urdu printing is not available yet.</p>}
       </Section>
 
-      <Section number={5} title="Cognitive level mix" hint="Optional. Decide how many questions of each FBISE level (Knowledge, Understanding, Application) the paper gets. The level is never printed on the paper." aside={mixOf(config).mode !== "none" && !mixProblem(mixOf(config)) ? <Pill tone="violet">Mix on</Pill> : null}>
+      <Section number={5} title="Cognitive level mix" hint="Optional. Decide how many questions of each FBISE level (Knowledge, Understanding, Application) the paper gets. The level is never printed on the paper." aside={mixOf(config).mode !== "none" && !mixError ? <Pill tone="violet">Mix on</Pill> : null}>
         <CognitiveMixPanel config={config} outline={outline} edit={edit} />
       </Section>
 
@@ -491,6 +492,7 @@ export default function PaperEditor() {
         </div>
         <p className="text-xs text-slate-500">The PDF is exact and ready to print. Word can be edited. The answer key is for teachers only. Downloads save the paper first.</p>
       </div>
+      <TosPanel paperId={paperId} dirty={dirty} save={save} version={version} download={download} blobMessage={blobMessage} onError={(text) => setNotice({ type: "error", text })} />
       {busy === "preview" || !papers ? <AdminLoader label="Building the preview..." /> : <div className="overflow-x-auto pb-2"><PaperPreview papers={papers} version={version} showAnswers={showAnswers} logoUrl={config.header.logoUrl} /></div>}
     </section>}
 

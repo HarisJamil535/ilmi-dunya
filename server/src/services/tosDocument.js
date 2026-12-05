@@ -59,11 +59,14 @@ function buildTos({ paper, config, questions, chapters, topics = [], title = "" 
             if (q.topic && topicNumber.has(String(q.topic))) byKey.get(key).topics.push(topicNumber.get(String(q.topic)));
             entries.push({ level: LEVELS.includes(q.cognitiveLevel) ? q.cognitiveLevel : "untagged", key, letter, label, suffix, marks, position: position++ });
         };
+        // A written section is worth "attempt x marks each", shared evenly over the questions actually printed (a
+        // teacher may have added one), and an OR question's marks are shared between its two choices.
+        const printed = (section.items || []).filter(item => item.type === "written").length;
         for (const item of section.items || []) {
             if (item.type === "mcq") add(item.id, String(item.no), "", Number(section.marksEach) || 0);
             else if (item.type === "written") {
                 const alternatives = item.alternatives || [];
-                const share = (Number(section.marksEach) || 0) * (Number(section.attempt) || 0) / Math.max(1, Number(section.total) || alternatives.length || 1) / Math.max(1, alternatives.length);
+                const share = (Number(section.marksEach) || 0) * Math.min(Number(section.attempt) || 0, printed) / Math.max(1, printed) / Math.max(1, alternatives.length);
                 alternatives.forEach((alternative, i) => add(alternative.id, item.label, alternatives.length > 1 ? (i === 0 ? "f" : "s") : "", share));
             }
         }

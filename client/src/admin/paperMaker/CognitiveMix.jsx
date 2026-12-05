@@ -38,25 +38,54 @@ function PercentRows({ pct, onChange, only }) {
   </div>;
 }
 
+// The percentages of one mix (the paper's, or one section's), with quick ratios and the "only these levels" chips.
+function MixEditor({ pct, mode, onChange, label = "" }) {
+  const chosen = COGNITIVE.filter((level) => (pct[level] || 0) > 0);
+  const toggleLevel = (level) => {
+    const next = chosen.includes(level) ? chosen.filter((item) => item !== level) : COGNITIVE.filter((item) => chosen.includes(item) || item === level);
+    if (next.length) onChange(equalSplit(next));
+  };
+  const sum = percentsTotal(pct);
+  return <div className="space-y-4">
+    {mode === "levels" ? <div className="flex flex-wrap items-center gap-2" role="group" aria-label={`${label} levels to use`}>
+      <span className="text-xs font-extrabold uppercase tracking-[0.1em] text-slate-500">Use only</span>
+      {LEVELS.map((level) => <button key={level.value} type="button" aria-pressed={chosen.includes(level.value)} onClick={() => toggleLevel(level.value)} className={`rounded-full px-3.5 py-2 text-sm font-black ring-1 ring-inset transition ${chosen.includes(level.value) ? level.tone : "bg-white text-slate-400 ring-slate-200 hover:text-slate-600"}`}>{level.label}</button>)}
+    </div> : <div className="flex flex-wrap items-center gap-2"><span className="text-xs font-extrabold uppercase tracking-[0.1em] text-slate-500">Quick ratios</span>
+      {PRESETS.map(([name, k, u, a]) => <button key={name} type="button" onClick={() => onChange({ knowledge: k, understanding: u, application: a })} className="min-h-9 rounded-xl border border-slate-200 px-3 text-xs font-black text-slate-700 hover:border-primary hover:text-primary">{name}</button>)}</div>}
+    <PercentRows pct={pct} only={mode === "levels" ? chosen : null} onChange={onChange} />
+    <div className="flex flex-wrap items-center gap-3">
+      <Pill tone={sum === 100 ? "green" : "red"}>Total {sum}%</Pill>
+      {sum !== 100 ? <><span role="alert" className="text-sm font-bold text-rose-700">It must add up to 100%.</span><button type="button" onClick={() => onChange(fixTotal(pct))} className="min-h-9 rounded-xl bg-rose-600 px-3 text-xs font-black text-white hover:bg-rose-700">Make it 100%</button></> : <span className="inline-flex items-center gap-1 text-sm font-bold text-emerald-700"><CheckCircle2 className="h-4 w-4" />Ready</span>}
+    </div>
+  </div>;
+}
+
+const pick = (source) => ({ knowledge: source.knowledge || 0, understanding: source.understanding || 0, application: source.application || 0 });
+
 export function CognitiveMixPanel({ config, outline, edit }) {
   const mix = mixOf(config);
   const active = mixActive(mix);
-  const problem = mixProblem(mix);
+  const problem = mixProblem(mix, config.sections);
   const result = plan(config);
   const gaps = active && !problem ? shortages(config, outline) : [];
   const have = availability(config, outline);
   const untaggedAvailable = (have.mcq.untagged || 0) + (have.short.untagged || 0) + (have.long.untagged || 0);
   const setMix = (patch) => edit((c) => ({ ...c, options: { ...c.options, cognitiveMix: { ...defaultMix(), ...(c.options?.cognitiveMix || {}), ...patch } } }));
-  const chosen = COGNITIVE.filter((level) => mix[level] > 0);
+  const bySection = mix.scope === "sections";
   const setMode = (mode) => {
-    if (mode === "levels") setMix({ mode, ...(chosen.length > 2 || !chosen.length ? equalSplit(["understanding", "application"]) : {}) });
-    else setMix({ mode });
+    if (mode !== "levels") return setMix({ mode });
+    // "Only some levels" starts with two levels, Understanding and Application, which the teacher can change.
+    const two = (p) => (COGNITIVE.filter((level) => p[level] > 0).length > 2 || !percentsTotal(p) ? equalSplit(["understanding", "application"]) : pick(p));
+    setMix({ mode, ...two(mix), perSection: Object.fromEntries(Object.entries(mix.perSection || {}).map(([id, p]) => [id, two(p)])) });
   };
-  const toggleLevel = (level) => {
-    const next = chosen.includes(level) ? chosen.filter((item) => item !== level) : COGNITIVE.filter((item) => chosen.includes(item) || item === level);
-    if (next.length) setMix(equalSplit(next));
+  const setScope = (scope) => {
+    if (scope === "sections") {
+      // Every section starts from the paper's mix; each can then be changed on its own.
+      const base = percentsTotal(mix) === 100 ? pick(mix) : { knowledge: 30, understanding: 30, application: 40 };
+      setMix({ scope, perSection: Object.fromEntries(config.sections.map((section) => [section.id, mix.perSection?.[section.id] || base])) });
+    } else setMix({ scope, perSection: {} });
   };
-  const setSectionMix = (sectionId, pct) => setMix({ perSection: { ...(mix.perSection || {}), ...(pct ? { [sectionId]: pct } : {}) } });
+  const setSectionMix = (sectionId, pct) => setMix({ perSection: { ...(mix.perSection || {}), [sectionId]: pct } });
   const dropSectionMix = (sectionId) => { const { [sectionId]: gone, ...rest } = mix.perSection || {}; void gone; setMix({ perSection: rest }); };
 
   return <div className="space-y-5">
@@ -68,20 +97,24 @@ export function CognitiveMixPanel({ config, outline, edit }) {
     </div>
 
     {active && <>
-      {mix.mode === "levels" && <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Levels to use">
-        <span className="text-xs font-extrabold uppercase tracking-[0.1em] text-slate-500">Use only</span>
-        {LEVELS.map((level) => <button key={level.value} type="button" aria-pressed={chosen.includes(level.value)} onClick={() => toggleLevel(level.value)} className={`rounded-full px-3.5 py-2 text-sm font-black ring-1 ring-inset transition ${chosen.includes(level.value) ? level.tone : "bg-white text-slate-400 ring-slate-200 hover:text-slate-600"}`}>{level.label}</button>)}
-      </div>}
-
-      <div className="rounded-2xl border border-slate-200 p-4">
-        {mix.mode === "percent" && <div className="mb-4 flex flex-wrap items-center gap-2"><span className="text-xs font-extrabold uppercase tracking-[0.1em] text-slate-500">Quick ratios</span>
-          {PRESETS.map(([label, k, u, a]) => <button key={label} type="button" onClick={() => setMix({ knowledge: k, understanding: u, application: a })} className="min-h-9 rounded-xl border border-slate-200 px-3 text-xs font-black text-slate-700 hover:border-primary hover:text-primary">{label}</button>)}</div>}
-        <PercentRows pct={mix} only={mix.mode === "levels" ? chosen : null} onChange={(next) => setMix(next)} />
-        <div className="mt-4 flex flex-wrap items-center gap-3">
-          <Pill tone={problem ? "red" : "green"}>Total {percentsTotal(mix)}%</Pill>
-          {problem ? <><span role="alert" className="text-sm font-bold text-rose-700">It must add up to 100%.</span><button type="button" onClick={() => setMix(fixTotal(mix))} className="min-h-9 rounded-xl bg-rose-600 px-3 text-xs font-black text-white hover:bg-rose-700">Make it 100%</button></> : <span className="inline-flex items-center gap-1 text-sm font-bold text-emerald-700"><CheckCircle2 className="h-4 w-4" />Ready</span>}
+      <div>
+        <p className="mb-2 text-xs font-extrabold uppercase tracking-[0.1em] text-slate-500">Apply the mix to</p>
+        <div role="radiogroup" aria-label="Apply the mix to" className="grid gap-2 sm:grid-cols-2">
+          {[["paper", "The whole paper", "One ratio, shared out over every section in proportion to its marks."], ["sections", "Each section separately", "For example MCQs 30 · 40 · 30 and short questions 20 · 50 · 30."]].map(([key, name, note]) => <label key={key} className={`flex cursor-pointer flex-col rounded-2xl border-2 px-4 py-3 transition ${(mix.scope || "paper") === key ? "border-primary bg-primary-soft" : "border-slate-200 hover:border-primary-muted"}`}>
+            <input type="radio" name="cognitiveMixScope" className="sr-only" checked={(mix.scope || "paper") === key} onChange={() => setScope(key)} />
+            <span className="text-sm font-black text-slate-900">{name}</span><span className="text-xs leading-5 text-slate-500">{note}</span>
+          </label>)}
         </div>
       </div>
+
+      {bySection ? <div className="grid gap-3 lg:grid-cols-2">
+        {config.sections.map((section) => <div key={section.id} className="rounded-2xl border border-slate-200 p-4">
+          <p className="mb-3 text-sm font-black text-slate-900">{section.name} <span className="text-xs font-bold text-slate-400">{KIND_LABEL[section.kind]} · {section.kind === "mcq" ? section.total : section.total * (section.choice ? 2 : 1)} questions</span></p>
+          <MixEditor label={section.name} mode={mix.mode} pct={percentsFor(mix, section.id)} onChange={(next) => setSectionMix(section.id, next)} />
+        </div>)}
+      </div> : <div className="rounded-2xl border border-slate-200 p-4"><MixEditor label="Paper" mode={mix.mode} pct={mix} onChange={(next) => setMix(next)} /></div>}
+
+      {problem && <p role="alert" className="rounded-xl bg-rose-50 p-3 text-sm font-bold text-rose-700">{problem}</p>}
 
       {!problem && result.active && <div className="overflow-x-auto rounded-2xl border border-slate-200">
         <table className="w-full min-w-[560px] text-sm">
@@ -106,16 +139,16 @@ export function CognitiveMixPanel({ config, outline, edit }) {
       <div className="flex flex-wrap items-center gap-x-6 gap-y-2"><Toggle checked={Boolean(mix.includeUntagged)} onChange={(value) => setMix({ includeUntagged: value })} label="Also use untagged questions to fill gaps" />
         <span className="text-xs text-slate-500">{untaggedAvailable} untagged question{untaggedAvailable === 1 ? "" : "s"} in the chosen chapters. They are never counted as a level.</span></div>
 
-      <details className="rounded-2xl border border-slate-200 px-4 py-3">
+      {!bySection && <details className="rounded-2xl border border-slate-200 px-4 py-3">
         <summary className="cursor-pointer text-sm font-bold text-slate-700">A different mix for one section {Object.keys(mix.perSection || {}).length ? <Pill tone="violet">{Object.keys(mix.perSection).length} set</Pill> : null}</summary>
         <div className="mt-3 space-y-4">
           {config.sections.map((section) => { const own = mix.perSection?.[section.id]; return <div key={section.id} className="rounded-xl border border-slate-100 p-3">
             <div className="flex flex-wrap items-center justify-between gap-2"><p className="text-sm font-black text-slate-800">{section.name} <span className="text-xs font-bold text-slate-400">{KIND_LABEL[section.kind]}</span></p>
-              {own ? <button type="button" onClick={() => dropSectionMix(section.id)} className="text-xs font-black text-slate-500 underline hover:text-primary">Use the paper mix</button> : <button type="button" onClick={() => setSectionMix(section.id, { knowledge: mix.knowledge, understanding: mix.understanding, application: mix.application })} className="text-xs font-black text-primary underline">Set its own mix</button>}</div>
-            {own && <div className="mt-3"><PercentRows pct={percentsFor(mix, section.id)} onChange={(next) => setSectionMix(section.id, next)} /><p className={`mt-2 text-xs font-black ${percentsTotal(own) === 100 ? "text-emerald-700" : "text-rose-700"}`}>Total {percentsTotal(own)}%{percentsTotal(own) === 100 ? "" : " (must be 100%)"}</p></div>}
+              {own ? <button type="button" onClick={() => dropSectionMix(section.id)} className="text-xs font-black text-slate-500 underline hover:text-primary">Use the paper mix</button> : <button type="button" onClick={() => setSectionMix(section.id, pick(mix))} className="text-xs font-black text-primary underline">Set its own mix</button>}</div>
+            {own && <div className="mt-3"><MixEditor label={section.name} mode={mix.mode} pct={own} onChange={(next) => setSectionMix(section.id, next)} /></div>}
           </div>; })}
         </div>
-      </details>
+      </details>}
     </>}
   </div>;
 }
@@ -126,7 +159,7 @@ export function BalanceBar({ config, selection, questions }) {
   const now = balance(config, selection, questions);
   if (!now.all) return null;
   const target = plan(config);
-  const active = mixActive(mix) && !mixProblem(mix) && target.active;
+  const active = mixActive(mix) && !mixProblem(mix, config.sections) && target.active;
   const tagged = now.all - now.counts.untagged;
   const rows = [...LEVELS.map((level) => ({ key: level.value, label: level.label, bar: level.bar, tone: level.tone })), { key: "untagged", label: "Untagged", bar: "bg-slate-300", tone: "bg-slate-100 text-slate-500 ring-slate-200" }];
   const off = active ? COGNITIVE.map((level) => ({ level, diff: now.counts[level] - target.totals[level].questions })).filter((item) => item.diff !== 0) : [];

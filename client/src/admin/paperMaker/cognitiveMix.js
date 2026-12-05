@@ -5,17 +5,29 @@ export const COGNITIVE = ["knowledge", "understanding", "application"];
 export const KINDS = ["mcq", "short", "long"];
 const round1 = (value) => Math.round(value * 10) / 10;
 
-export const defaultMix = () => ({ mode: "none", knowledge: 30, understanding: 30, application: 40, includeUntagged: false, perSection: {} });
+// scope "paper": one mix for the whole paper; "sections": every section has its own mix.
+export const defaultMix = () => ({ mode: "none", scope: "paper", knowledge: 30, understanding: 30, application: 40, includeUntagged: false, perSection: {} });
 // Old papers have no mix: they behave as "no mix".
 export const mixOf = (config) => ({ ...defaultMix(), ...(config?.options?.cognitiveMix || {}) });
 export const mixActive = (mix) => Boolean(mix) && mix.mode !== "none";
 const total = (pct) => COGNITIVE.reduce((sum, level) => sum + (Number(pct?.[level]) || 0), 0);
 export const percentsTotal = total;
 // The mix is usable when the paper-wide percentages (and any section's own) add up to 100.
-export const mixProblem = (mix) => {
+export const mixProblem = (mix, sections = []) => {
   if (!mixActive(mix)) return "";
+  if (mix.scope === "sections") {
+    for (const section of sections) {
+      const own = mix.perSection?.[section.id];
+      if (!own) return `${section.name}: set its cognitive level mix.`;
+      if (total(own) !== 100) return `${section.name}: its cognitive levels add up to ${total(own)}%. They must add up to 100%.`;
+    }
+    return "";
+  }
   if (total(mix) !== 100) return `The cognitive level percentages add up to ${total(mix)}%. They must add up to 100%.`;
-  for (const [id, pct] of Object.entries(mix.perSection || {})) if (total(pct) !== 100) return `A section's own cognitive mix adds up to ${total(pct)}% (${id}). It must add up to 100%.`;
+  for (const [id, pct] of Object.entries(mix.perSection || {})) {
+    const name = sections.find((section) => section.id === id)?.name || "A section";
+    if (total(pct) !== 100) return `${name}: its own cognitive mix adds up to ${total(pct)}%. It must add up to 100%.`;
+  }
   return "";
 };
 export const percentsFor = (mix, sectionId) => (mix.perSection?.[sectionId] ? mix.perSection[sectionId] : mix);
@@ -35,7 +47,7 @@ function shareOut(n, ideal) {
 export function levelTargets(config) {
   const mix = mixOf(config);
   const out = new Map();
-  if (!mixActive(mix) || mixProblem(mix)) return out;
+  if (!mixActive(mix) || mixProblem(mix, config.sections)) return out;
   const carry = Object.fromEntries(COGNITIVE.map((level) => [level, 0]));
   for (const section of config.sections) {
     const pct = percentsFor(mix, section.id);

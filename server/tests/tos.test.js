@@ -217,3 +217,56 @@ test("GET /papers/:id/tos: the preview, the Word file and the PDF of a saved pap
         assert.equal(pdf.body.subarray(0, 4).toString(), "%PDF");
     } finally { keep.forEach(([m, k, v]) => { m[k] = v; }); }
 });
+
+test("the ToS adds up to the paper even when the teacher added an extra written question", () => {
+    const pool = bank();
+    const config = configOf({ mode: "none" }, ["A"]);
+    const { selection } = engine.generateSelection(config, pool, { seed: "extra" });
+    const own = { _id: "c_extra1", contentType: "short_question", questionText: "Extra", chapter: "", isCustom: true, cognitiveLevel: "knowledge", options: [], isImportant: false, topic: "", scenario: "" };
+    selection.S2 = [...selection.S2, { scenario: "", questions: [own._id] }];
+    const paper = engine.buildPaper(config, selection, [...pool, own], "A", { seed: "extra" });
+    const data = buildTos({ paper, config, questions: qMap(pool, [own]), chapters, topics });
+    assert.equal(data.totals.all, "30", "4 of the 7 printed short questions x 2 marks still = 8 marks");
+    assert.equal(data.totals.all, data.totals.paperMarks);
+});
+
+test("edge cases: scenario MCQs with mixed levels, the torn two-group layout, an old paper with no mix", () => {
+    const pool = bank();
+    const scenario = oid();
+    const trio = ["knowledge", "application", "application"].map((level, i) => ({ _id: oid(), contentType: "mcq", questionText: `Scenario q${i}`, options: [{ key: "A", text: "a" }, { key: "B", text: "b" }], correctOption: "A", chapter: chapters[0]._id, topic: topics[0]._id, scenario, cognitiveLevel: level }));
+    const all = [...pool, ...trio];
+    const config = engine.normalizeConfig({ header: { subjectTitle: "Physics" }, scope: { ...ids, chapters: chapters.map(ch => ({ chapter: ch._id })) }, sections: [{ kind: "mcq", name: "Section A", total: 6, marksEach: 1 }], layout: { mode: "tear" } });
+    assert.deepEqual(config.versions, ["A", "B"], "a torn sheet has two groups");
+    assert.equal(config.options.cognitiveMix.mode, "none", "an old paper (no setting) means no mix");
+    const selection = { S1: [{ scenario, questions: trio.map(q => q._id) }, ...pool.filter(q => q.contentType === "mcq").slice(0, 3).map(q => ({ scenario: "", questions: [q._id] }))] };
+    for (const letter of config.versions) {
+        const paper = engine.buildPaper(config, selection, all, letter, { seed: "edge", scenarios: { [scenario]: { title: "S", scenarioText: "text" } } });
+        const data = buildTos({ paper, config, questions: qMap(all), chapters, topics });
+        assert.equal(count(data), 6);
+        const scenarioNumbers = paper.sections[0].items.filter(item => item.type === "mcq" && trio.some(q => q._id === item.id));
+        for (const item of scenarioNumbers) {
+            const lvl = trio.find(q => q._id === item.id).cognitiveLevel;
+            assert.ok(data.rows.find(r => r.level === lvl).cells[0].some(line => new RegExp(`(: |, )${item.no}(,|$)`).test(line)), `scenario question ${item.no} is listed at its own level (${lvl})`);
+        }
+    }
+});
+
+test("GET /papers/:id/tos refuses a PBA paper and a paper with no questions, with clear messages", async () => {
+    const QuestionPaper = require("../src/models/QuestionPaper");
+    const QuestionScenario = require("../src/models/QuestionScenario");
+    const Question = require("../src/models/Question");
+    const papers = require("../src/controllers/paperController");
+    const owner = oid();
+    const keep = [[QuestionPaper, "findById", QuestionPaper.findById], [Question, "find", Question.find], [QuestionScenario, "find", QuestionScenario.find]];
+    const chain = (v) => { const c = { select: () => c, sort: () => c, lean: async () => v }; return c; };
+    const ask = (doc) => new Promise((resolve) => { QuestionPaper.findById = () => chain(doc); papers.tableOfSpecifications({ params: { id: String(doc._id) }, query: { format: "json" }, admin: { _id: owner } }, { json: resolve, set() { return this; }, send: resolve, status() { return this; } }, resolve); });
+    Question.find = () => chain([]); QuestionScenario.find = () => chain([]);
+    try {
+        const pba = await ask({ _id: oid(), owner, config: { kind: "pba" } });
+        assert.match(pba.message, /question papers only/);
+        const empty = await ask({ _id: oid(), owner, seed: "e", selection: {}, custom: [], config: { header: {}, scope: { ...ids, chapters: [{ chapter: chapters[0]._id }] }, sections: [{ kind: "mcq", name: "Section A", total: 5, marksEach: 1 }] } });
+        assert.match(empty.message, /no questions yet/);
+        const notMine = await new Promise((resolve) => { QuestionPaper.findById = () => chain({ _id: oid(), owner: oid(), config: {} }); papers.tableOfSpecifications({ params: { id: oid() }, query: {}, admin: { _id: owner, role: "admin" } }, { json: resolve }, resolve); });
+        assert.equal(notMine.status, 404, "another teacher's paper is not found");
+    } finally { keep.forEach(([m, k, v]) => { m[k] = v; }); }
+});

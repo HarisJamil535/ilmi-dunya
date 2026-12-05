@@ -69,3 +69,17 @@ test("the balance of the picked questions counts levels and marks, and untagged 
   assert.equal(result.allMarks, 8);
   assert.deepEqual(COGNITIVE, ["knowledge", "understanding", "application"]);
 });
+
+test("each section separately: the screen and the server agree, and every section must be set", () => {
+  const sections = [{ kind: "mcq", total: 13, marksEach: 1 }, { kind: "short", total: 11, attempt: 8, marksEach: 2, choice: true }, { kind: "long", total: 4, attempt: 3, marksEach: 5, choice: true }];
+  const mix = { mode: "percent", scope: "sections", knowledge: 30, understanding: 30, application: 40, includeUntagged: false, perSection: { S1: { knowledge: 30, understanding: 40, application: 30 }, S2: { knowledge: 20, understanding: 50, application: 30 }, S3: { knowledge: 0, understanding: 40, application: 60 } } };
+  const mine = levelTargets(configOf(sections, mix));
+  const theirs = engine.levelTargets(engine.normalizeConfig({ header: {}, scope: { board: ids.board, class: ids.class, subject: ids.subject, chapters: [{ chapter: ids.chapter }] }, sections: sectionsOf(sections), options: { cognitiveMix: mix } }));
+  for (const id of ["S1", "S2", "S3"]) assert.deepEqual(mine.get(id), theirs.get(id), id);
+  assert.equal(mine.get("S3").knowledge, 0);
+  const named = sectionsOf(sections);
+  assert.equal(mixProblem(mix, named), "");
+  assert.match(mixProblem({ ...mix, perSection: { S1: mix.perSection.S1 } }, named), /Section 2: set its cognitive level mix/);
+  assert.match(mixProblem({ ...mix, perSection: { ...mix.perSection, S2: { knowledge: 20, understanding: 50, application: 40 } } }, named), /Section 2: its cognitive levels add up to 110%/);
+  assert.equal(mixProblem({ ...mix, knowledge: 1, understanding: 1, application: 1 }, named), "", "the paper-wide numbers are not used per section");
+});
