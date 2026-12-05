@@ -54,6 +54,7 @@ const QUESTION_FIELDS = {
     question: ["question", "questiontext", "mcq"],
     optionA: ["optiona", "a"], optionB: ["optionb", "b"], optionC: ["optionc", "c"], optionD: ["optiond", "d"],
     correct: ["correctanswer", "correctoption", "correct", "answer", "ans", "key"],
+    cognitiveLevel: ["cognitivelevel", "cognitive", "bloom"],
     explanation: ["explanation", "reason", "solution"],
     difficulty: ["difficulty", "level"],
     important: ["important", "imp"],
@@ -110,7 +111,7 @@ function readQuestionRows(matrix, kind, source) {
     matrix.slice(header.index + 1).forEach((cells, i) => {
         const get = (field) => (header.columns[field] !== undefined ? text(cells?.[header.columns[field]]) : "");
         const row = { source, line: header.index + i + 2, topic: get("topic"), question: get("question") };
-        for (const field of ["scenarioTitle", "scenarioText", "optionA", "optionB", "optionC", "optionD", "correct", "explanation", "difficulty", "important", "language"]) row[field] = get(field);
+        for (const field of ["scenarioTitle", "scenarioText", "optionA", "optionB", "optionC", "optionD", "correct", "cognitiveLevel", "explanation", "difficulty", "important", "language"]) row[field] = get(field);
         const any = Object.entries(row).some(([k, v]) => !["source", "line"].includes(k) && v);
         if (!any || isExample(row.question)) return;
         if (!row.topic && lastTopic) row.topic = lastTopic; else if (row.topic) lastTopic = row.topic;
@@ -183,7 +184,7 @@ function topicFinder(known) {
 }
 
 // ---- the plan: what would be added, skipped, or needs fixing ----
-async function plan({ found, notes }, chapter, known, { topicRows }) {
+async function plan({ found, notes }, chapter, known, { topicRows, defaults = {} }) {
     const sections = [];
     const problems = (items) => items.filter((i) => i.status !== "new").slice(0, 300);
 
@@ -227,8 +228,8 @@ async function plan({ found, notes }, chapter, known, { topicRows }) {
                     correctOption: "", explanation: r.explanation, difficulty: key(r.difficulty) || undefined,
                     language: (key(r.language) || detectLanguage(r.question, r.scenarioText)).slice(0, 2),
                     isImportant: WRITTEN.has(kind) ? String(truthy(r.important)) : undefined,
-                    scenarioTitle: r.scenarioTitle, scenarioText: r.scenarioText,
-                }, kind);
+                    scenarioTitle: r.scenarioTitle, scenarioText: r.scenarioText, cognitiveLevel: r.cognitiveLevel,
+                }, kind, defaults);
                 if (!WRITTEN.has(kind)) row.correctOption = letterOf(r.correct, r);
                 const errors = bank.validateImportRow(row, { topic: topic ? String(topic.id || topic.number) : "" });
                 if (errors.length) { Object.assign(item, { status: "error", message: errors.join(" ") }); continue; }
@@ -249,7 +250,7 @@ async function plan({ found, notes }, chapter, known, { topicRows }) {
     return { sections, toSave, notes };
 }
 
-async function run(files, context, { save = false, adminId } = {}) {
+async function run(files, context, { save = false, adminId, defaultLevel = "" } = {}) {
     const { errors, values } = await bank.getImportContextValues({ ...context, topic: "" });
     if (errors.length) fail(errors.join(" "));
     const chapter = await Chapter.findById(values.chapter).lean();
@@ -271,7 +272,7 @@ async function run(files, context, { save = false, adminId } = {}) {
     const existing = await Topic.find({ chapterId: chapter._id }).select("name topicNumber").lean();
     const asKnown = (list) => list.map((t) => ({ id: t._id, number: String(t.topicNumber), name: t.name }));
     const pending = topicRows.items.filter((i) => i.status === "new").map((i) => ({ id: null, number: String(i.number), name: i.name }));
-    let result = await plan(opened, chapter, [...asKnown(existing), ...pending], { topicRows });
+    let result = await plan(opened, chapter, [...asKnown(existing), ...pending], { topicRows, defaults: { level: defaultLevel } });
     const summary = () => ({
         add: result.sections.reduce((n, s) => n + s.add, 0),
         skipped: result.sections.reduce((n, s) => n + s.skipped, 0),
@@ -288,7 +289,7 @@ async function run(files, context, { save = false, adminId } = {}) {
         try { topicsAdded = (await Topic.insertMany(docs, { ordered: false })).length; } catch (error) { topicsAdded = error.insertedDocs?.length || 0; }
     }
     const fresh = await Topic.find({ chapterId: chapter._id }).select("name topicNumber").lean();
-    result = await plan(opened, chapter, asKnown(fresh), { topicRows });
+    result = await plan(opened, chapter, asKnown(fresh), { topicRows, defaults: { level: defaultLevel } });
     const added = Object.fromEntries(QUESTION_KINDS.map((k) => [k, 0]));
     const failed = [];
     const scenarioIds = new Map();
@@ -325,10 +326,10 @@ const cell = (value, extra = {}) => (value === "" || value === undefined ? null 
 const EXAMPLE = { color: "#6B7280", fontStyle: "italic" };
 const SHEETS = {
     topics: { headers: ["Topic Number", "Topic Name", "Description", "YouTube Link"], widths: [16, 46, 50, 46], example: ["1.1", "Example: Introduction to the chapter", "A short summary (optional)", "https://www.youtube.com/watch?v=xxxxxxxxxxx (optional)"] },
-    standard_mcq: { headers: ["Topic", "Question", "Option A", "Option B", "Option C", "Option D", "Correct Answer", "Explanation", "Difficulty"], widths: [16, 60, 26, 26, 26, 26, 16, 44, 14], example: ["1.1", "Example: Which unit measures force?", "Newton", "Joule", "Watt", "Pascal", "A", "The newton is the SI unit of force.", "easy"] },
-    scenario_mcq: { headers: ["Topic", "Scenario", "Question", "Option A", "Option B", "Option C", "Option D", "Correct Answer", "Explanation", "Difficulty"], widths: [16, 60, 50, 24, 24, 24, 24, 16, 40, 14], example: ["1.1", "A student pushes a trolley… (write the passage once)", "Example: What happens when the push is doubled?", "It accelerates more", "It stops", "Nothing", "It floats", "A", "", "medium"] },
-    short_question: { headers: ["Topic", "Question", "Important"], widths: [16, 80, 14], example: ["1.1", "Example: Define force.", "yes"] },
-    long_question: { headers: ["Topic", "Question", "Important"], widths: [16, 80, 14], example: ["1.1", "Example: Explain Newton's laws of motion with examples.", "no"] },
+    standard_mcq: { headers: ["Topic", "Question", "Option A", "Option B", "Option C", "Option D", "Correct Answer", "Cognitive Level", "Explanation", "Difficulty"], widths: [16, 60, 26, 26, 26, 26, 16, 20, 44, 14], example: ["1.1", "Example: Which unit measures force?", "Newton", "Joule", "Watt", "Pascal", "A", "Knowledge", "The newton is the SI unit of force.", "easy"] },
+    scenario_mcq: { headers: ["Topic", "Scenario", "Question", "Option A", "Option B", "Option C", "Option D", "Correct Answer", "Cognitive Level", "Explanation", "Difficulty"], widths: [16, 60, 50, 24, 24, 24, 24, 16, 20, 40, 14], example: ["1.1", "A student pushes a trolley… (write the passage once)", "Example: What happens when the push is doubled?", "It accelerates more", "It stops", "Nothing", "It floats", "A", "Understanding", "", "medium"] },
+    short_question: { headers: ["Topic", "Question", "Cognitive Level", "Important"], widths: [16, 80, 20, 14], example: ["1.1", "Example: Define force.", "Knowledge", "yes"] },
+    long_question: { headers: ["Topic", "Question", "Cognitive Level", "Important"], widths: [16, 80, 20, 14], example: ["1.1", "Example: Design an experiment to verify Newton's second law and calculate the acceleration.", "Application", "no"] },
 };
 const GUIDE = [
     "CHAPTER PACK: add the topics and all the questions of one chapter in one upload",
@@ -339,10 +340,12 @@ const GUIDE = [
     "4. MCQs: Correct Answer is A, B, C or D. Explanation and Difficulty (easy, medium, hard) are optional.",
     "5. Scenario MCQs: write the Scenario passage on its first row only. Rows below with an empty Scenario cell use the same passage.",
     "6. Short and long questions: Important can be yes or no (optional).",
-    "7. Urdu questions are detected automatically.",
-    "8. The grey example rows (they start with 'Example:') are ignored. Delete or overwrite them.",
-    "9. Upload this file, or a ZIP of separate files (one per tab), or several files together. You see a preview first and nothing is saved until you confirm.",
-    "10. Uploading the same file again is safe: topics and questions that already exist are skipped.",
+    "7. COGNITIVE LEVEL (required for every question): Knowledge, Understanding or Application. Knowledge = recall (define, state, list, name). Understanding = explain, describe, compare, why/how. Application = solve, calculate, design, justify, use in a new situation.",
+    "   Students never see this level. A row with a missing or misspelt level is NOT saved until you fix it, unless you choose a default level for the whole upload on the upload screen (it fills only the empty cells).",
+    "8. Urdu questions are detected automatically.",
+    "9. The grey example rows (they start with 'Example:') are ignored. Delete or overwrite them.",
+    "10. Upload this file, or a ZIP of separate files (one per tab), or several files together. You see a preview first and nothing is saved until you confirm.",
+    "11. Uploading the same file again is safe: topics and questions that already exist are skipped.",
     "Tip: if Excel changes the topic number 1.10 into 1.1, write the topic's name in the Topic column instead, or format the column as Text.",
 ];
 function sheetData(kind) {

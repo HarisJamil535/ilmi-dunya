@@ -9,6 +9,7 @@ const authMiddleware = require("../middleware/authMiddleware");
 const {
     getQuestions,
     assignQuestionsToTopic,
+    setCognitiveLevel,
     createQuestion,
     updateQuestion,
     updateQuestionStatus,
@@ -70,6 +71,7 @@ router.post("/import/commit", authMiddleware, importCommit);
 router.get("/import/template", authMiddleware, downloadImportTemplate);
 router.post("/bulk-delete", authMiddleware, bulkDeleteQuestions);
 router.post("/assign-topic", authMiddleware, assignQuestionsToTopic);
+router.post("/cognitive-level", authMiddleware, setCognitiveLevel);
 router.put("/:id", authMiddleware, updateQuestion);
 router.patch("/:id/status", authMiddleware, updateQuestionStatus);
 router.patch("/:id/importance", authMiddleware, updateQuestionImportance);

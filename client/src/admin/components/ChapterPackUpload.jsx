@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { AlertTriangle, BookOpen, CheckCircle2, ChevronDown, Download, FileArchive, FileSpreadsheet, ListChecks, Loader2, MessageSquareText, PenLine, ScrollText, UploadCloud } from "lucide-react";
 import axiosInstance from "@/api/axios";
+import { DefaultLevelSelect } from "./CognitiveLevel";
 
 // Chapter pack: the topics and every kind of question of one chapter in a single upload.
 // 1. Download the template.  2. Fill only what you have.  3. Drop the file(s) here: everything is checked and shown.
@@ -57,6 +58,7 @@ export default function ChapterPackUpload({ context, chapter, onImported }) {
   const [error, setError] = useState("");
   const [dragging, setDragging] = useState(false);
   const [downloading, setDownloading] = useState("");
+  const [defaultLevel, setDefaultLevel] = useState("");
   const input = useRef(null);
   const busy = phase === "checking" || phase === "saving";
   const message = (e, fallback) => e?.response?.data?.message || fallback;
@@ -73,10 +75,11 @@ export default function ChapterPackUpload({ context, chapter, onImported }) {
     finally { setDownloading(""); }
   };
 
-  const send = async (chosen, save) => {
+  const send = async (chosen, save, level = defaultLevel) => {
     const data = new FormData();
     chosen.forEach((file) => data.append("files", file));
     data.append("context", JSON.stringify(context));
+    if (level) data.append("defaultLevel", level);
     if (save) data.append("save", "1");
     return (await axiosInstance.post("/questions/master/import", data, { timeout: 180000, headers: { "Content-Type": "multipart/form-data" } })).data;
   };
@@ -88,6 +91,15 @@ export default function ChapterPackUpload({ context, chapter, onImported }) {
     setFiles(chosen); setResult(null); setError(skipped ? `${skipped} ${skipped === 1 ? "file was" : "files were"} left out. Only .xlsx and .zip files can be uploaded.` : ""); setPhase("checking");
     try { setResult(await send(chosen, false)); setPhase("ready"); }
     catch (e) { setError(message(e, "These files could not be checked. Please try again.")); setFiles([]); setPhase("idle"); }
+  };
+
+  // A new default level: the same files are checked again with it.
+  const changeDefaultLevel = async (value) => {
+    setDefaultLevel(value);
+    if (!files.length || phase !== "ready") return;
+    setPhase("checking"); setError("");
+    try { setResult(await send(files, false, value)); setPhase("ready"); }
+    catch (e) { setError(message(e, "These files could not be checked. Please try again.")); setPhase("ready"); }
   };
 
   const save = async () => {
@@ -106,7 +118,7 @@ export default function ChapterPackUpload({ context, chapter, onImported }) {
       <p>Topics, MCQs, scenario MCQs, short and long questions. Fill in only what you have: whatever is missing is skipped, and nothing is saved until you confirm.</p>
       <ol className="mt-3 grid gap-2 text-xs font-bold text-slate-600 sm:grid-cols-3">
         <li className="rounded-xl bg-white/80 p-3"><b className="text-primary-dark">1 · Download</b><br />the template (one file, or a ZIP of separate files).</li>
-        <li className="rounded-xl bg-white/80 p-3"><b className="text-primary-dark">2 · Fill it</b><br />topics first, then questions with their topic number or name.</li>
+        <li className="rounded-xl bg-white/80 p-3"><b className="text-primary-dark">2 · Fill it</b><br />topics first, then questions with their topic and <b>cognitive level</b> (Knowledge, Understanding or Application).</li>
         <li className="rounded-xl bg-white/80 p-3"><b className="text-primary-dark">3 · Upload</b><br />check the preview, then add everything.</li>
       </ol>
     </div>
@@ -120,6 +132,11 @@ export default function ChapterPackUpload({ context, chapter, onImported }) {
         {downloading === "zip" ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileArchive className="h-4 w-4" />}ZIP of separate files <span className="font-semibold text-slate-400">(share the work)</span>
       </button>
     </div>
+
+    {phase !== "done" && <div className="grid gap-3 sm:grid-cols-2">
+      <DefaultLevelSelect value={defaultLevel} disabled={busy} onChange={changeDefaultLevel} />
+      <p className="self-center rounded-xl bg-amber-50 p-3 text-xs font-bold leading-5 text-amber-800">Every question needs a cognitive level. Rows with a missing or misspelt level are not saved until fixed, unless you choose a default here for the empty cells.</p>
+    </div>}
 
     {phase !== "done" && <>
       <button type="button" disabled={busy}

@@ -14,6 +14,10 @@ import SubjectPicker from "./SubjectPicker";
 import PaperPreview from "./PaperPreview";
 import PaperStyle from "./PaperStyle";
 import QuestionPicker from "./QuestionPicker";
+import { BalanceBar, CognitiveMixPanel } from "./CognitiveMix";
+import TosPanel from "./TosPanel";
+import { mixOf, mixProblem } from "./cognitiveMix";
+import { LevelBadge } from "../components/CognitiveLevel";
 import { Button, Field, Pill, Stepper, Toggle, card, input } from "./ui";
 import { KIND_LABEL, TEMPLATES, newConfig, questionsInSlots, sectionMarks, sectionsFromTemplate, templateLayout, totalMarks } from "./paperDefaults";
 import "./paper-maker.css";
@@ -77,6 +81,8 @@ export default function PaperEditor() {
   const setLayout = (patch) => edit((c) => ({ ...c, layout: { ...c.layout, ...patch } }));
   const setSection = (sectionId, patch) => edit((c) => ({ ...c, sections: c.sections.map((s) => (s.id === sectionId ? { ...s, ...patch } : s)) }));
   const clearSelection = () => { setSelection({}); autoPicked.current = false; };
+  // A rule of a section changed: its questions are picked again (and step 2 picks them by itself).
+  const dropSection = (sectionId) => { setSelection((c) => { const { [sectionId]: gone, ...rest } = c; void gone; return rest; }); autoPicked.current = false; };
 
   useEffect(() => {
     Promise.all([axiosInstance.get("/papers/catalog"), axiosInstance.get("/papers/schools")])
@@ -159,14 +165,17 @@ export default function PaperEditor() {
   const repick = (sectionId) => { const { [sectionId]: gone, ...others } = selection; void gone; generate(true, others, `repick-${sectionId}`); };
   // The chapter the other side of an OR pair uses, so a new question can avoid it when the section asks for different chapters.
   const otherSide = (section, slot, qIndex) => (section.choice && (section.choiceRule || "different") === "different" ? bank.questions[slot.questions.find((_, i) => i !== qIndex)]?.chapter : "") || undefined;
-  const swap = async (sectionId, slotIndex, qIndex) => {
+  const LEVEL_LABEL = { knowledge: "Knowledge", understanding: "Understanding", application: "Application" };
+  const swap = async (sectionId, slotIndex, qIndex, anyLevel = false) => {
     const section = config.sections.find((s) => s.id === sectionId);
     const slot = selection[sectionId][slotIndex];
     setBusy(`swap-${sectionId}-${slotIndex}-${qIndex}`);
     try {
       const old = bank.questions[slot.questions[qIndex]];
-      const { data } = await axiosInstance.post("/papers/suggest", { config, sectionId, exclude: usedIds(), chapter: old?.chapter, avoidChapter: otherSide(section, slot, qIndex) });
+      const partnerLevel = section.sameLevel && slot.questions.length > 1 ? bank.questions[slot.questions.find((_, i) => i !== qIndex)]?.cognitiveLevel : "";
+      const { data } = await axiosInstance.post("/papers/suggest", { config, sectionId, exclude: usedIds(), chapter: old?.chapter, avoidChapter: otherSide(section, slot, qIndex), level: partnerLevel || old?.cognitiveLevel || undefined, anyLevel: (!partnerLevel && anyLevel) || undefined, strictLevel: Boolean(partnerLevel) || undefined });
       remember([data.question]);
+      if (data.levelChanged) setNotice({ type: "error", text: `No other ${LEVEL_LABEL[old?.cognitiveLevel] || ""} question was available, so a ${LEVEL_LABEL[data.question.cognitiveLevel] || "different-level"} one was used. Check the cognitive balance.` });
       setSelection((current) => ({ ...current, [sectionId]: current[sectionId].map((s, i) => (i === slotIndex ? { ...s, questions: s.questions.map((q, j) => (j === qIndex ? data.question._id : q)) } : s)) })); touch();
     } catch (err) { setNotice({ type: "error", text: err.response?.data?.message || "No other question is available." }); } finally { setBusy(""); }
   };
@@ -176,7 +185,8 @@ export default function PaperEditor() {
     const slot = selection[sectionId][slotIndex];
     setBusy(`fill-${sectionId}-${slotIndex}`);
     try {
-      const { data } = await axiosInstance.post("/papers/suggest", { config, sectionId, exclude: usedIds(), avoidChapter: otherSide(section, slot, slot.questions.length) });
+      const partnerLevel = section.sameLevel ? bank.questions[slot.questions[0]]?.cognitiveLevel : "";
+      const { data } = await axiosInstance.post("/papers/suggest", { config, sectionId, exclude: usedIds(), avoidChapter: otherSide(section, slot, slot.questions.length), level: partnerLevel || undefined, strictLevel: Boolean(partnerLevel) || undefined });
       remember([data.question]);
       setSelection((current) => ({ ...current, [sectionId]: current[sectionId].map((s, i) => (i === slotIndex ? { ...s, questions: [...s.questions, data.question._id] } : s)) })); touch();
     } catch (err) { setNotice({ type: "error", text: err.response?.data?.message || "No other question is available." }); } finally { setBusy(""); }
@@ -235,8 +245,9 @@ export default function PaperEditor() {
     return [...rows.entries()].map(([chapterId, row]) => ({ chapterId, ...row, marks: Math.round(row.marks * 10) / 10 }));
   }, [selection, bank.questions, config.sections]);
 
-  const readyForQuestions = Boolean(subjectId && config.scope.chapters.length && config.sections.length);
-  const goTo = (next) => { if (next === 1 && !Object.keys(selection).length && !autoPicked.current) { autoPicked.current = true; generate(false); } setStep(next); window.scrollTo({ top: 0, behavior: "smooth" }); };
+  const mixError = mixProblem(mixOf(config), config.sections);
+  const readyForQuestions = Boolean(subjectId && config.scope.chapters.length && config.sections.length && !mixError);
+  const goTo = (next) => { if (next === 1 && !Object.values(selection).some((slots) => slots?.length) && !autoPicked.current) { autoPicked.current = true; generate(false); } setStep(next); window.scrollTo({ top: 0, behavior: "smooth" }); };
 
   // ---- Saving, preview, downloads.
   const [autoState, setAutoState] = useState("");
@@ -352,7 +363,7 @@ export default function PaperEditor() {
         <div className="space-y-3">{config.sections.map((section) => <div key={section.id} className="rounded-2xl border border-slate-200 p-3 sm:p-4">
           <div className="flex flex-wrap items-center gap-2.5">
             <input aria-label="Section name" className={`${input} max-w-40 font-black`} value={section.name} onChange={(e) => setSection(section.id, { name: e.target.value })} />
-            <div className="w-44"><CustomSelect value={section.kind} allowClear={false} onChange={(kind) => { setSection(section.id, { kind, choice: kind === "mcq" ? false : section.choice, attempt: kind === "mcq" ? section.total : Math.min(section.attempt, section.total), marksEach: kind === "mcq" ? 1 : kind === "short" ? 2 : 5 }); setSelection((c) => ({ ...c, [section.id]: [] })); }} options={Object.entries(KIND_LABEL).map(([value, label]) => ({ value, label }))} /></div>
+            <div className="w-44"><CustomSelect value={section.kind} allowClear={false} onChange={(kind) => { setSection(section.id, { kind, choice: kind === "mcq" ? false : section.choice, attempt: kind === "mcq" ? section.total : Math.min(section.attempt, section.total), marksEach: kind === "mcq" ? 1 : kind === "short" ? 2 : 5 }); dropSection(section.id); }} options={Object.entries(KIND_LABEL).map(([value, label]) => ({ value, label }))} /></div>
             <Pill>{sectionMarks(section)} marks</Pill>
             <Button variant="danger" className="ml-auto" disabled={config.sections.length === 1} aria-label={`Remove ${section.name}`} onClick={() => { edit((c) => ({ ...c, sections: c.sections.filter((s) => s.id !== section.id) })); setSelection((c) => { const { [section.id]: gone, ...rest } = c; void gone; return rest; }); }}><Trash2 className="h-4 w-4" /></Button>
           </div>
@@ -360,9 +371,12 @@ export default function PaperEditor() {
             <div><span className="mb-1 block text-xs font-bold text-slate-500">{section.kind === "mcq" ? "Number of MCQs" : "Questions given"}</span><Stepper label="questions" value={section.total} min={1} max={100} onChange={(value) => setSection(section.id, { total: value, attempt: section.kind === "mcq" ? value : Math.min(section.attempt, value) })} /></div>
             {section.kind !== "mcq" && <div><span className="mb-1 block text-xs font-bold text-slate-500">Student attempts</span><Stepper label="attempts" value={section.attempt} min={1} max={section.total} onChange={(value) => setSection(section.id, { attempt: value })} /></div>}
             <div><span className="mb-1 block text-xs font-bold text-slate-500">Marks each</span><Stepper label="marks" value={section.marksEach} min={0.5} max={100} step={0.5} onChange={(value) => setSection(section.id, { marksEach: value })} /></div>
-            {section.kind !== "mcq" && <div className="pb-2.5"><Toggle checked={Boolean(section.choice)} onChange={(v) => { setSection(section.id, { choice: v }); setSelection((c) => ({ ...c, [section.id]: [] })); }} label="Internal choice (OR)" /></div>}
+            {section.kind !== "mcq" && <div className="pb-2.5"><Toggle checked={Boolean(section.choice)} onChange={(v) => { setSection(section.id, { choice: v }); dropSection(section.id); }} label="Internal choice (OR)" /></div>}
           </div>
-          {section.kind !== "mcq" && section.choice && <div className="mt-3 max-w-sm"><span className="mb-1 block text-xs font-bold text-slate-500">Both OR questions come from</span><CustomSelect value={section.choiceRule || "different"} allowClear={false} onChange={(value) => { setSection(section.id, { choiceRule: value }); setSelection((c) => ({ ...c, [section.id]: [] })); }} options={CHOICE_RULES} /></div>}
+          {section.kind !== "mcq" && section.choice && <div className="mt-3 grid gap-3 rounded-xl bg-slate-50 p-3 sm:grid-cols-2 sm:items-end">
+            <div><span className="mb-1 block text-xs font-bold text-slate-500">Both OR questions come from</span><CustomSelect value={section.choiceRule || "different"} allowClear={false} onChange={(value) => { setSection(section.id, { choiceRule: value }); dropSection(section.id); }} options={CHOICE_RULES} /></div>
+            <div className="pb-2"><Toggle checked={Boolean(section.sameLevel)} onChange={(value) => { setSection(section.id, { sameLevel: value }); dropSection(section.id); }} label="Both sides: same cognitive level" /><span className="mt-1 block text-xs text-slate-500">Each OR question’s left and right sides are both Knowledge, both Understanding or both Application.</span></div>
+          </div>}
           {section.kind !== "mcq" && section.attempt < section.total && <p className="mt-2 text-xs font-semibold text-slate-500">Printed as: "Answer any {section.attempt} of the following questions."</p>}
         </div>)}</div>
         <div className="mt-3 flex flex-wrap items-center gap-x-6 gap-y-3">
@@ -384,7 +398,11 @@ export default function PaperEditor() {
         {outline?.urduQuestions > 0 && <p className="mt-3 rounded-xl bg-amber-50 p-3 text-xs font-semibold text-amber-800">{outline.urduQuestions} Urdu questions are left out because Urdu printing is not available yet.</p>}
       </Section>
 
-      <Section number={5} title="Look and watermark" hint="Choose the font, text size and spacing, and add a watermark if you like. You can also turn off the “Prepared by IlmiDunya” line at the bottom.">
+      <Section number={5} title="Cognitive level mix" hint="Optional. Decide how many questions of each FBISE level (Knowledge, Understanding, Application) the paper gets. The level is never printed on the paper." aside={mixOf(config).mode !== "none" && !mixError ? <Pill tone="violet">Mix on</Pill> : null}>
+        <CognitiveMixPanel config={config} outline={outline} edit={edit} />
+      </Section>
+
+      <Section number={6} title="Look and watermark" hint="Choose the font, text size and spacing, and add a watermark if you like. You can also turn off the “Prepared by IlmiDunya” line at the bottom.">
         <PaperStyle layout={config.layout} setLayout={setLayout} uploading={busy === "mark"} onUpload={(file, done) => uploadImage(file, done, "mark")} />
       </Section>
 
@@ -415,6 +433,7 @@ export default function PaperEditor() {
         <p className="text-xs text-slate-500">Swap a question with the arrow, move it up or down, remove it, add one from the bank, or write your own.</p>
       </div>
       {warnings.map((w) => <AdminAlert key={w.message} type="error">{w.message}</AdminAlert>)}
+      <BalanceBar config={config} selection={selection} questions={bank.questions} />
       {busy === "generate" && !Object.keys(selection).length && <AdminLoader label="Picking questions..." />}
       {config.sections.map((section) => { const slots = selection[section.id] || []; const have = questionsInSlots(slots); const needs = section.kind === "mcq" ? section.total : section.total * (section.choice ? 2 : 1);
         return <div key={section.id} className={card}>
@@ -425,6 +444,10 @@ export default function PaperEditor() {
             <div className="flex items-start gap-3">
               <span className="mt-0.5 grid h-7 min-w-7 place-items-center rounded-lg bg-slate-900 text-xs font-black text-white">{slotIndex + 1}</span>
               <div className="min-w-0 flex-1 space-y-2.5">
+                {section.choice && !slot.scenario && slot.questions.length === 2 && (() => { const [a, b] = slot.questions.map((qid) => bank.questions[qid]); const notes = [];
+                  if (section.sameLevel && a && b && (a.cognitiveLevel || "") !== (b.cognitiveLevel || "")) notes.push("The two sides have different cognitive levels");
+                  if ((section.choiceRule || "different") === "different" && a?.chapter && b?.chapter && a.chapter === b.chapter) notes.push("Both sides are from the same chapter");
+                  return notes.length ? <p className="rounded-lg bg-amber-50 px-2.5 py-1.5 text-xs font-bold text-amber-800">{notes.join(" · ")}. Swap one side to fix it.</p> : null; })()}
                 {slot.scenario && <div className="flex items-start gap-2 rounded-xl bg-slate-50 px-3 py-2.5 text-xs text-slate-700"><p className="min-w-0 flex-1"><b>Scenario:</b> {bank.scenarios[slot.scenario]?.scenarioText?.slice(0, 180) || "Scenario"}… <Pill>{slot.questions.length} linked questions</Pill></p>
                   <ActionButton icon={Trash2} tone="danger" label="Remove scenario" onClick={() => removeQuestion(section.id, slotIndex, 0)} /></div>}
                 {slot.questions.map((qid, qIndex) => { const q = bank.questions[qid]; const either = section.choice && !slot.scenario; return <Fragment key={qid}>
@@ -432,10 +455,11 @@ export default function PaperEditor() {
                   <div className={either ? "rounded-xl border border-slate-100 bg-slate-50/60 p-2.5" : ""}>
                     {either && <p className="mb-1 text-[11px] font-black uppercase tracking-wide text-slate-400">{qIndex === 0 ? "Question (a)" : "OR question (b)"}</p>}
                     <p className="text-sm font-semibold text-slate-800">{q ? q.questionText : "Question unavailable"}</p>
-                    <p className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">{q?.isCustom && <Pill tone="violet">Your question</Pill>}{repeated.has(qid) && <Pill tone="amber">Repeated in paper</Pill>}{q?.chapter && outline && <span className="text-slate-400">{chapterName(q.chapter)}</span>}</p>
+                    <p className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">{q?.isCustom && <Pill tone="violet">Your question</Pill>}{q && !q.isCustom && <LevelBadge level={q.cognitiveLevel} className="!px-2 !py-0.5 !text-[11px]" />}{repeated.has(qid) && <Pill tone="amber">Repeated in paper</Pill>}{q?.chapter && outline && <span className="text-slate-400">{chapterName(q.chapter)}</span>}</p>
                     {q?.contentType === "mcq" && <p className="mt-1.5 flex flex-wrap gap-1.5 text-xs">{q.options.map((o) => <span key={o.key} className={`rounded-md px-2 py-0.5 ${o.key === q.correctOption ? "bg-emerald-50 font-black text-emerald-700" : "bg-slate-50 text-slate-500"}`}>{o.key}. {o.text}</span>)}</p>}
                     {!slot.scenario && <div className="mt-2.5 flex flex-wrap gap-1.5">
-                      {!q?.isCustom && <ActionButton icon={RefreshCw} label="Swap" spinning={busy === `swap-${section.id}-${slotIndex}-${qIndex}`} disabled={Boolean(busy)} onClick={() => swap(section.id, slotIndex, qIndex)} />}
+                      {!q?.isCustom && <ActionButton icon={RefreshCw} label={q?.cognitiveLevel ? "Swap (same level)" : "Swap"} spinning={busy === `swap-${section.id}-${slotIndex}-${qIndex}`} disabled={Boolean(busy)} onClick={() => swap(section.id, slotIndex, qIndex)} />}
+                      {!q?.isCustom && q?.cognitiveLevel && !(section.sameLevel && slot.questions.length > 1) && <ActionButton icon={Shuffle} label="Swap (any level)" disabled={Boolean(busy)} onClick={() => swap(section.id, slotIndex, qIndex, true)} />}
                       <ActionButton icon={Library} label="From bank" onClick={() => setPicker({ sectionId: section.id, slotIndex, qIndex })} />
                       <ActionButton icon={PenLine} label={q?.isCustom ? "Edit" : "Write my own"} onClick={() => setWriter(q?.isCustom ? { section, existing: q } : { section, slotIndex, qIndex })} />
                       <ActionButton icon={Trash2} tone="danger" label="Delete" onClick={() => removeQuestion(section.id, slotIndex, qIndex)} />
@@ -479,6 +503,7 @@ export default function PaperEditor() {
         </div>
         <p className="text-xs text-slate-500">The PDF is exact and ready to print. Word can be edited. The answer key is for teachers only. Downloads save the paper first.</p>
       </div>
+      <TosPanel paperId={paperId} dirty={dirty} save={save} version={version} download={download} blobMessage={blobMessage} onError={(text) => setNotice({ type: "error", text })} />
       {busy === "preview" || !papers ? <AdminLoader label="Building the preview..." /> : <div className="overflow-x-auto pb-2"><PaperPreview papers={papers} version={version} showAnswers={showAnswers} logoUrl={config.header.logoUrl} /></div>}
     </section>}
 
@@ -491,7 +516,7 @@ export default function PaperEditor() {
       </div>
     </div>
 
-    {picker && <QuestionPicker replace={picker.qIndex !== undefined} config={config} outline={outline} section={config.sections.find((s) => s.id === picker.sectionId)} used={new Set(usedIds())} onClose={() => setPicker(null)} onAdd={(picked, scenarioId) => { addToSection(picker, picked, scenarioId); if (picker.slotIndex !== undefined) setPicker(null); }} />}
+    {picker && <QuestionPicker initialLevel={(() => { const section = config.sections.find((s) => s.id === picker.sectionId); const slot = picker.slotIndex !== undefined ? selection[picker.sectionId]?.[picker.slotIndex] : null; if (!section?.sameLevel || !slot) return ""; const other = slot.questions.find((_, i) => i !== picker.qIndex); return bank.questions[other]?.cognitiveLevel || ""; })()} replace={picker.qIndex !== undefined} config={config} outline={outline} section={config.sections.find((s) => s.id === picker.sectionId)} used={new Set(usedIds())} onClose={() => setPicker(null)} onAdd={(picked, scenarioId) => { addToSection(picker, picked, scenarioId); if (picker.slotIndex !== undefined) setPicker(null); }} />}
     {writer && <CustomQuestionModal section={writer.section} chapters={outline?.chapters || []} existing={writer.existing} onClose={() => setWriter(null)} onSave={saveCustom} />}
   </div>;
 }

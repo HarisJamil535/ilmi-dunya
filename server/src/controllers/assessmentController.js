@@ -97,7 +97,8 @@ const getAssessment = async (req, res) => {
         .populate("subject chapter topic", "name")
         .populate({
             path: "questions.question",
-            select: req.admin ? "" : "-correctOption -explanation",
+            // Admins also get the cognitive level; it is hidden from students by the Question model itself.
+            select: req.admin ? "+cognitiveLevel" : "-correctOption -explanation",
             populate: { path: "scenario", select: "title scenarioText" },
         })
         .lean();

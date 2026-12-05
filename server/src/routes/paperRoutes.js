@@ -31,5 +31,6 @@ router.put("/:id", papers.update);
 router.delete("/:id", papers.remove);
 router.post("/:id/duplicate", papers.duplicate);
 router.get("/:id/export", papers.exportPaper);
+router.get("/:id/tos", papers.tableOfSpecifications);
 
 module.exports = router;

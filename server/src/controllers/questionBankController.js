@@ -8,6 +8,7 @@ const Subject = require("../models/Subject");
 const Chapter = require("../models/Chapter");
 const Topic = require("../models/Topic");
 const mongoose = require("mongoose");
+const { LEVELS, parseLevel, readLevel, LEVEL_HELP } = require("../services/cognitive");
 const { readSheet } = require("read-excel-file/node");
 const writeXlsxFile = require("write-excel-file/node");
 
@@ -21,7 +22,10 @@ const rowsFromSheetData = (sheetData) => {
     if (!Array.isArray(sheetData) || !Array.isArray(sheetData[0])) {
         throw new Error("The first worksheet is empty. Add the column headings and at least one question.");
     }
-    const headers = (sheetData[0] || []).map((header) => String(header || "").trim());
+    const headers = (sheetData[0] || []).map((header) => {
+        const text = String(header || "").trim();
+        return text.toLowerCase().replace(/[^a-z]/g, "") === "cognitivelevel" ? "cognitiveLevel" : text;
+    });
     const missing = ["questionText"].filter((header) => !headers.includes(header));
     if (missing.length) throw new Error(`Missing Excel columns: ${missing.join(", ")}. Please use the downloaded template.`);
     return sheetData.slice(1).map((row) => {
@@ -61,6 +65,9 @@ const buildQuestionFilter = (query) => {
     if (query.search) filter.$text = { $search: query.search };
     // Questions saved without a topic (they are in no topic test until they are assigned to one).
     if (query.noTopic === "true") filter.topic = null;
+    // Cognitive level filter: knowledge | understanding | application | untagged.
+    if (query.cognitive === "untagged") filter.cognitiveLevel = null;
+    else if (LEVELS.includes(query.cognitive)) filter.cognitiveLevel = query.cognitive;
     return filter;
 };
 
@@ -122,6 +129,14 @@ const cleanQuestionPayload = (body, adminId) => {
     payload.marks = Number(payload.marks || 1);
     payload.estimatedTimeSeconds = Number(payload.estimatedTimeSeconds || 60);
     payload.negativeMarks = Number(payload.negativeMarks || 0);
+
+    // Cognitive level: stored as one of the three words, or not at all.
+    delete payload.cognitiveLevel;
+    if (body.cognitiveLevel !== undefined && body.cognitiveLevel !== null && String(body.cognitiveLevel).trim() !== "") {
+        const level = parseLevel(body.cognitiveLevel);
+        if (!level) throw new Error(LEVEL_HELP);
+        payload.cognitiveLevel = level;
+    }
 
     payload.contentType = body.contentType || "mcq";
     if (payload.contentType === "mcq") {
@@ -353,6 +368,7 @@ const buildQuestionFromImportRow = async (row, adminId, contextValues) => {
         examYear: row.examYear,
         examSession: row.examSession,
         isImportant: row.isImportant,
+        cognitiveLevel: row.cognitiveLevel,
         type: row.type || "standard_mcq",
         questionText: row.questionText,
         contentLanguage: row.language === "ur" ? "ur" : "en",
@@ -386,6 +402,7 @@ const getQuestions = async (req, res) => {
 
     const [questions, total] = await Promise.all([
         Question.find(filter)
+            .select("+cognitiveLevel")
             .populate("subject chapter topic scenario", "name title")
             .sort(QUESTION_SORTS[req.query.sort] || QUESTION_SORTS.oldest)
             .skip((page - 1) * limit)
@@ -417,6 +434,7 @@ const createQuestion = async (req, res) => {
     try {
         const payload = cleanQuestionPayload(req.body, req.admin?._id);
         await applyQuestionScope(payload);
+        if (!payload.cognitiveLevel) return res.status(400).json({ success: false, message: `Choose the cognitive level. ${LEVEL_HELP}` });
 
         if (payload.contentType === "mcq" && payload.options.length < 2) {
             return res.status(400).json({ success: false, message: "At least two answer options are required." });
@@ -443,6 +461,7 @@ const updateQuestion = async (req, res) => {
     try {
         payload = cleanQuestionPayload(req.body, req.admin?._id);
         await applyQuestionScope(payload);
+        if (!payload.cognitiveLevel) return res.status(400).json({ success: false, message: `Choose the cognitive level. ${LEVEL_HELP}` });
     } catch (error) {
         return res.status(error.status === 404 ? 404 : 400).json({ success: false, message: getQuestionValidationMessage(error) });
     }
@@ -598,13 +617,44 @@ const assignQuestionsToTopic = async (req, res) => {
     }
 };
 
+// Sets (or clears, with level "") the cognitive level of the chosen questions, or of everything matching the
+// current filters. "Everything matching" needs a syllabus filter and the number the admin saw on screen, so a
+// list that changed in the meantime cannot be re-tagged by accident.
+const setCognitiveLevel = async (req, res) => {
+    try {
+        const raw = req.body.level;
+        const clearing = raw === "" || raw === null;
+        const level = clearing ? "" : parseLevel(raw);
+        if (!clearing && !level) return res.status(400).json({ success: false, message: LEVEL_HELP });
+        let ids = Array.isArray(req.body.ids) ? [...new Set(req.body.ids.map(String))] : [];
+        if (req.body.allMatching === true) {
+            const filters = req.body.filters || {};
+            if (!["board", "class", "group", "subject", "chapter", "topic"].some((key) => filters[key])) return res.status(400).json({ success: false, message: "Choose a board, class, group, subject, chapter or topic filter first." });
+            const filter = await publishedQuestionFilter(filters);
+            ids = (await Question.find(filter).select("_id").lean()).map((question) => String(question._id));
+            if (Number(req.body.expectedTotal) !== ids.length) return res.status(409).json({ success: false, message: `The list now matches ${ids.length} questions, not ${Number(req.body.expectedTotal) || 0}. Reload the list and try again.` });
+        }
+        if (!ids.length || ids.length > 5000 || ids.some((id) => !isObjectId(id))) return res.status(400).json({ success: false, message: ids.length > 5000 ? "Narrow the filters first: up to 5,000 questions can be changed at a time." : "Select at least one question." });
+        const change = clearing ? { $unset: { cognitiveLevel: "" }, $set: { updatedBy: req.admin?._id } } : { $set: { cognitiveLevel: level, updatedBy: req.admin?._id } };
+        const result = await Question.updateMany({ _id: { $in: ids }, status: { $ne: "archived" } }, change);
+        res.json({ success: true, updated: result.modifiedCount ?? ids.length, matched: ids.length });
+    } catch (error) {
+        res.status(400).json({ success: false, message: getQuestionValidationMessage(error) || "Unable to change the cognitive level." });
+    }
+};
+
 const importKinds = ["standard_mcq", "scenario_mcq", "short_question", "long_question"];
-const normalizeImportRow = (source, kind) => {
+const normalizeImportRow = (source, kind, defaults = {}) => {
     if (kind && !importKinds.includes(kind)) throw new Error("Choose a valid question type.");
     const row = Object.fromEntries(Object.entries(source).map(([key, value]) => [key, typeof value === "string" ? value.trim() : value]));
     row.contentType = kind ? (["short_question", "long_question"].includes(kind) ? kind : "mcq") : row.contentType || "mcq";
     row.type = row.contentType === "mcq" ? kind || row.type || "standard_mcq" : "standard_mcq";
     row.correctOption = String(row.correctOption || "").toUpperCase();
+    // Cognitive level: a blank cell takes the file-wide default (if one was chosen); a wrong word is never defaulted.
+    const level = readLevel(row.cognitiveLevel);
+    row.cognitiveRaw = String(row.cognitiveLevel ?? "").trim();
+    row.cognitiveLevel = level.level || (level.status === "missing" ? defaults.level || "" : "");
+    row.cognitiveInvalid = level.status === "invalid";
     row.examSession = String(row.examSession || "").toLowerCase();
     row.language = String(row.language || "en").toLowerCase();
     if (typeof row.isImportant === "string") row.isImportant = row.isImportant.toLowerCase();
@@ -615,6 +665,7 @@ const normalizeImportRow = (source, kind) => {
 const validateImportRow = (row, context) => {
     const errors = [];
     if (!String(row.questionText || "").trim()) errors.push("Question text is required.");
+    if (!row.cognitiveLevel) errors.push(row.cognitiveInvalid ? `Cognitive level "${row.cognitiveRaw}" is not valid. ${LEVEL_HELP}` : "Cognitive level is required: fill the cognitive_level column, or choose a default level for the whole file.");
     if (!['en', 'ur'].includes(row.language)) errors.push('Language must be en or ur.');
     if (!["mcq", "short_question", "long_question"].includes(row.contentType)) errors.push("Invalid question type.");
     if (row.contentType === "mcq") {
@@ -650,8 +701,18 @@ const makeDuplicateCheck = context => {
     };
 };
 
+// The file-wide default level (optional): "" means none.
+const requestDefaultLevel = (body) => {
+    const raw = String(body?.defaultLevel ?? "").trim();
+    if (!raw) return "";
+    const level = parseLevel(raw);
+    if (!level) throw new Error(LEVEL_HELP);
+    return level;
+};
+
 const importPreview = async (req, res) => {
     try {
+        const defaults = { level: requestDefaultLevel(req.body) };
         let rows = Array.isArray(req.body.rows) ? req.body.rows : [];
         const importContext = typeof req.body.context === "string" ? JSON.parse(req.body.context || "{}") : req.body.context;
         const { errors: contextErrors } = await getImportContextValues(importContext);
@@ -669,7 +730,7 @@ const importPreview = async (req, res) => {
         const savedFor = makeDuplicateCheck(importContext);
 
         for (const [index, source] of rows.entries()) {
-            const row = normalizeImportRow(source, req.body.kind);
+            const row = normalizeImportRow(source, req.body.kind, defaults);
             const errors = validateImportRow(row, importContext);
             const normalized = questionKey(row.questionText);
             if (normalized && seen.has(normalized)) errors.push("Duplicate question in uploaded file.");
@@ -699,13 +760,14 @@ const importCommit = async (req, res) => {
         const { errors: contextErrors, values: contextValues } = await getImportContextValues(req.body.context || {});
         if (contextErrors.length) return res.status(400).json({ success: false, message: contextErrors.join(" ") });
         if (rows.length > 500) return res.status(400).json({ success: false, message: "Send at most 500 rows at a time." });
+        const defaults = { level: requestDefaultLevel(req.body) };
         const created = [];
         const failed = [];
         const savedFor = makeDuplicateCheck(contextValues);
 
         for (const [index, source] of rows.entries()) {
             try {
-                const row = normalizeImportRow(source, req.body.kind);
+                const row = normalizeImportRow(source, req.body.kind, defaults);
                 const errors = validateImportRow(row, contextValues);
                 if (errors.length) throw new Error(errors.join(" "));
                 const saved = await savedFor(row);
@@ -730,12 +792,13 @@ const downloadImportTemplate = async (req, res) => {
     const kind = req.query?.kind || "standard_mcq";
     if (!importKinds.includes(kind)) return res.status(400).json({ message: "Choose a valid question type." });
     const written = ["short_question", "long_question"].includes(kind);
-    const simpleHeaders = written ? ["questionText", "isImportant", "language"] : ["questionText", "optionA", "optionB", "optionC", "optionD", "correctOption", "explanation", "language"];
+    // cognitiveLevel: Knowledge, Understanding or Application (required; or pick a default level when uploading).
+    const simpleHeaders = written ? ["questionText", "cognitiveLevel", "isImportant", "language"] : ["questionText", "optionA", "optionB", "optionC", "optionD", "correctOption", "cognitiveLevel", "explanation", "language"];
     let sampleRows = [
-        ["What type of motion repeats after equal intervals of time?", "Periodic motion", "Random motion", "Linear motion", "Projectile motion", "A", "Periodic motion repeats after equal intervals of time.", "en"],
-        ["What is the time taken for one complete oscillation called?", "Frequency", "Time period", "Amplitude", "Speed", "B", "The time period is the time taken to complete one oscillation.", "en"],
+        ["What type of motion repeats after equal intervals of time?", "Periodic motion", "Random motion", "Linear motion", "Projectile motion", "A", "Knowledge", "Periodic motion repeats after equal intervals of time.", "en"],
+        ["Why does a pendulum take the same time for every swing of small angle?", "Its time period depends only on its length", "Its mass changes", "Gravity stops", "Air pushes it", "A", "Understanding", "For small angles the time period depends on the length and gravity, not on the amplitude.", "en"],
     ];
-    if (written) sampleRows = [[kind === "short_question" ? "Define periodic motion." : "Explain periodic motion with examples and describe the time period of a pendulum.", "true", "en"], [kind === "short_question" ? "What is one oscillation?" : "Describe an experiment to measure the time period of a pendulum.", "false", "en"]];
+    if (written) sampleRows = [[kind === "short_question" ? "Define periodic motion." : "Explain periodic motion with examples and describe the time period of a pendulum.", kind === "short_question" ? "Knowledge" : "Understanding", "true", "en"], [kind === "short_question" ? "What is one oscillation?" : "Design an experiment to measure the time period of a pendulum and calculate g.", kind === "short_question" ? "Knowledge" : "Application", "false", "en"]];
     if (kind === "scenario_mcq") {
         simpleHeaders.push("scenarioTitle", "scenarioText");
         sampleRows = sampleRows.map((row) => [...row, "Pendulum experiment", "A student observes a pendulum moving back and forth at regular intervals. Read this passage and answer the related questions."]);
@@ -759,6 +822,7 @@ module.exports = {
     cleanQuestionPayload,
     normalizeImportRow,
     validateImportRow,
+    requestDefaultLevel,
     buildQuestionFromImportRow,
     getImportContextValues,
     upsertScenario,
@@ -767,6 +831,7 @@ module.exports = {
     getPublicTopicQuestions,
     getQuestions,
     assignQuestionsToTopic,
+    setCognitiveLevel,
     createQuestion,
     updateQuestion,
     updateQuestionStatus,

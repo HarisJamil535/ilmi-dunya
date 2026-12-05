@@ -2,6 +2,7 @@
 // Everything here is pure (no database), so it is easy to test; the controller supplies the question bank.
 const mongoose = require("mongoose");
 const { fail } = require("./publishing");
+const { LEVELS: COGNITIVE, LABELS: COGNITIVE_LABELS } = require("./cognitive");
 
 const KINDS = ["mcq", "short", "long"];
 const VERSION_LETTERS = ["A", "B", "C", "D"];
@@ -62,6 +63,71 @@ function plainMath(value) {
         .replace(/\^\{([^{}]*)\}/g, "^($1)").replace(/_\{([^{}]*)\}/g, "_($1)").replace(/\\([a-zA-Z]+)/g, "$1");
 }
 
+// Cognitive level mix (admin only): how many questions of each FBISE level a paper should have.
+// { mode: "none" | "percent" | "levels", knowledge, understanding, application (whole percents, total 100),
+//   includeUntagged, perSection: { [sectionId]: { knowledge, understanding, application } } }
+// "levels" is the same as "percent" with some levels at 0%: only the chosen levels are used.
+function readPercents(source, label) {
+    const values = {};
+    let sum = 0;
+    for (const level of COGNITIVE) {
+        const value = Number(source?.[level] ?? 0);
+        if (!Number.isFinite(value) || value < 0 || value > 100) fail(`${label}: each cognitive level must be between 0% and 100%.`);
+        values[level] = Math.round(value);
+        sum += values[level];
+    }
+    if (sum !== 100) fail(`${label}: the cognitive level percentages add up to ${sum}%, they must add up to 100%.`);
+    return values;
+}
+// scope "paper": one mix for the whole paper (a section may still have its own); scope "sections": every
+// section has its own mix (for example MCQs 30/40/30 and short questions 20/50/30).
+function normalizeMix(input, sections) {
+    if (!input || !["percent", "levels"].includes(input.mode)) return { mode: "none", scope: "paper", includeUntagged: false, perSection: {} };
+    const scope = input.scope === "sections" ? "sections" : "paper";
+    const perSection = {};
+    for (const section of sections) {
+        if (input.perSection?.[section.id]) perSection[section.id] = readPercents(input.perSection[section.id], `${section.name} cognitive level mix`);
+        else if (scope === "sections") fail(`${section.name}: set its cognitive level mix, or choose one mix for the whole paper.`);
+    }
+    // With a mix per section the paper-wide numbers are not used; they are kept only if valid.
+    let paper = { knowledge: 30, understanding: 30, application: 40 };
+    if (scope === "paper") paper = readPercents(input, "Cognitive level mix");
+    else { try { paper = readPercents(input, "Cognitive level mix"); } catch { /* not used */ } }
+    return { mode: input.mode, scope, ...paper, includeUntagged: Boolean(input.includeUntagged), perSection };
+}
+// The mix (percentages) that applies to one section, or null when the paper has none.
+function mixFor(config, section) {
+    const mix = config.options?.cognitiveMix;
+    if (!mix || mix.mode === "none") return null;
+    return mix.perSection?.[section.id] || { knowledge: mix.knowledge, understanding: mix.understanding, application: mix.application };
+}
+// Shares n questions between the levels by their ideal (fractional) amounts, largest remainders first.
+function shareOut(n, ideal) {
+    const result = {};
+    let sum = 0;
+    for (const level of COGNITIVE) { result[level] = Math.max(0, Math.floor(ideal[level] + 1e-9)); sum += result[level]; }
+    let diff = n - sum;
+    const order = COGNITIVE.filter(level => ideal[level] > 0).sort((a, b) => (ideal[b] - result[b]) - (ideal[a] - result[a]));
+    while (diff > 0 && order.length) for (const level of order) { if (diff <= 0) break; result[level] += 1; diff -= 1; }
+    while (diff < 0) { const level = [...COGNITIVE].sort((a, b) => result[b] - result[a])[0]; if (result[level] <= 0) break; result[level] -= 1; diff += 1; }
+    return result;
+}
+// How many questions of each level every section should have. The rounding left over by one section is carried to
+// the next, so the paper as a whole stays close to the chosen percentages. Sections without a mix are not listed.
+function levelTargets(config) {
+    const out = new Map();
+    const carry = Object.fromEntries(COGNITIVE.map(level => [level, 0]));
+    for (const section of config.sections) {
+        const pct = mixFor(config, section);
+        if (!pct) continue;
+        const ideal = Object.fromEntries(COGNITIVE.map(level => [level, pct[level] > 0 ? section.total * pct[level] / 100 + carry[level] : 0]));
+        const counts = shareOut(section.total, ideal);
+        for (const level of COGNITIVE) carry[level] = pct[level] > 0 ? ideal[level] - counts[level] : 0;
+        out.set(section.id, counts);
+    }
+    return out;
+}
+
 // Checks a pattern and returns a clean copy. Throws a 400 with a clear message when something is wrong.
 function normalizeConfig(input = {}) {
     const header = input.header || {};
@@ -86,6 +152,8 @@ function normalizeConfig(input = {}) {
             heading: text(section.heading, 80) || { mcq: "Multiple Choice Questions", short: "Short Questions", long: "Long Questions" }[kind],
             instructions: clean(section.instructions, 400), total, attempt, marksEach, choice,
             choiceRule: ["different", "same", "any"].includes(section.choiceRule) ? section.choiceRule : "different",
+            // Optional: both sides of every OR question at the same cognitive level.
+            sameLevel: choice && Boolean(section.sameLevel),
         };
     });
     if (new Set(sections.map(section => section.id)).size !== sections.length) fail("Each section needs its own id.");
@@ -129,7 +197,7 @@ function normalizeConfig(input = {}) {
             subjectiveNewPage: Boolean(input.layout?.subjectiveNewPage),
         },
         versions: input.layout?.mode === "tear" ? ["A", "B"] : versions.length ? versions.sort() : ["A"],
-        options: { importantFirst: input.options?.importantFirst !== false, avoidRepeats: Boolean(input.options?.avoidRepeats), difficulty: ["mixed", "easy", "hard"].includes(input.options?.difficulty) ? input.options.difficulty : "mixed" },
+        options: { importantFirst: input.options?.importantFirst !== false, avoidRepeats: Boolean(input.options?.avoidRepeats), difficulty: ["mixed", "easy", "hard"].includes(input.options?.difficulty) ? input.options.difficulty : "mixed", cognitiveMix: normalizeMix(input.options?.cognitiveMix, sections) },
     };
 }
 
@@ -177,6 +245,28 @@ function generateSelection(config, bank, { seed = "paper", exclude = new Set(), 
         return Boolean(info) && (!info.topics.length || info.topics.includes(idOf(question.topic)));
     };
     const pool = bank.filter(inScope);
+    // Cognitive level mix (only when the teacher chose one). Without it nothing below changes.
+    const targets = levelTargets(config);
+    const includeUntagged = Boolean(config.options.cognitiveMix?.includeUntagged);
+    const levelOf = question => question.cognitiveLevel || "";
+    const bankById = new Map(bank.map(question => [idOf(question), question]));
+    const eligible = (question, section) => {
+        const pct = mixFor(config, section);
+        if (!pct) return true;
+        const level = levelOf(question);
+        return level ? pct[level] > 0 : includeUntagged;
+    };
+    const tallyOf = slots => {
+        const counts = { knowledge: 0, understanding: 0, application: 0, untagged: 0 };
+        for (const slot of slots) for (const questionId of slot.questions || []) { const question = bankById.get(idOf(questionId)); if (question) counts[levelOf(question) || "untagged"] += 1; }
+        return counts;
+    };
+    const mixWarnings = (section, wanted, got) => {
+        for (const level of COGNITIVE) {
+            if (wanted[level] > got[level]) warnings.push({ sectionId: section.id, message: `${section.name}: ${COGNITIVE_LABELS[level]} needs ${wanted[level]} but only ${got[level]} could be picked (${wanted[level] - got[level]} short). Other levels filled the gap. Add more ${COGNITIVE_LABELS[level]} questions to the bank or lower its share.` });
+        }
+        if (got.untagged) warnings.push({ sectionId: section.id, message: `${section.name}: ${got.untagged} untagged question${got.untagged > 1 ? "s were" : " was"} used because you allowed untagged questions.` });
+    };
     const rank = { easy: 0, medium: 1, hard: 2 };
     const order = list => {
         const base = config.options.importantFirst ? [...shuffled(list.filter(q => q.isImportant), random), ...shuffled(list.filter(q => !q.isImportant), random)] : shuffled(list, random);
@@ -201,7 +291,9 @@ function generateSelection(config, bank, { seed = "paper", exclude = new Set(), 
         if (section.kind === "mcq") {
             const slots = [...kept];
             let have = kept.reduce((sum, slot) => sum + slot.questions.length, 0);
-            const candidates = pool.filter(q => q.contentType === "mcq" && !used.has(idOf(q)));
+            const candidates = pool.filter(q => q.contentType === "mcq" && !used.has(idOf(q)) && eligible(q, section));
+            const mcqTarget = targets.get(section.id);
+            const got = tallyOf(kept);
             // A scenario and its questions are one unit and are never split.
             const units = new Map();
             for (const q of candidates) {
@@ -217,12 +309,35 @@ function generateSelection(config, bank, { seed = "paper", exclude = new Set(), 
                 const questions = unit.scenario ? [...unit.questions].sort((a, b) => idOf(a).localeCompare(idOf(b))) : unit.questions;
                 if (questions.length > limit) return false;
                 slots.push({ scenario: unit.scenario || "", questions: questions.map(idOf) });
-                questions.forEach(q => used.add(idOf(q)));
+                questions.forEach(q => { used.add(idOf(q)); got[levelOf(q) || "untagged"] += 1; });
                 consume("mcq", unit.chapter, questions.length);
                 have += questions.length;
                 return true;
             };
-            for (const info of chapterInfo.values()) {
+            if (mcqTarget) {
+                // Level mix: always work on the level that is furthest from its target, taking its questions from the
+                // chapters that still owe questions (largest first). A scenario unit counts for every level it holds.
+                const lists = new Map();
+                for (const unit of units.values()) for (const level of new Set(unit.questions.map(q => levelOf(q) || "untagged"))) { const key = `${unit.chapter}|${level}`; lists.set(key, [...(lists.get(key) || []), unit]); }
+                for (const [key, list] of lists) lists.set(key, order(list));
+                const missing = level => Math.max(0, mcqTarget[level] - got[level]);
+                for (;;) {
+                    if (have >= section.total) break;
+                    const levels = COGNITIVE.filter(level => missing(level) > 0).sort((a, b) => missing(b) - missing(a));
+                    let done = false;
+                    for (const level of levels) {
+                        const infos = [...chapterInfo.values()].sort((a, b) => (quota.get(b.chapter) || 0) - (quota.get(a.chapter) || 0));
+                        for (const info of infos) {
+                            const unit = (lists.get(`${info.chapter}|${level}`) || []).find(candidate => !candidate.taken && candidate.questions.length <= section.total - have);
+                            if (!unit) continue;
+                            const before = have;
+                            if (take(unit, section.total - have)) { unit.taken = true; quota.set(info.chapter, Math.max(0, (quota.get(info.chapter) || 0) - (have - before))); done = true; break; }
+                        }
+                        if (done) break;
+                    }
+                    if (!done) break;
+                }
+            } else for (const info of chapterInfo.values()) {
                 let target = quota.get(info.chapter) || 0;
                 for (const unit of order(byChapter.get(info.chapter) || []).map(unit => unit)) {
                     if (target <= 0) break;
@@ -237,14 +352,16 @@ function generateSelection(config, bank, { seed = "paper", exclude = new Set(), 
                     if (take(unit, section.total - have)) unit.taken = true;
                 }
             }
-            if (have < section.total) warnings.push({ sectionId: section.id, message: `${section.name}: only ${have} of ${section.total} MCQs are available in the chosen chapters. Add more chapters or lower the number.` });
+            if (have < section.total) warnings.push({ sectionId: section.id, message: `${section.name}: only ${have} of ${section.total} MCQs are available in the chosen chapters${mcqTarget ? " for the chosen cognitive levels" : ""}. Add more chapters or lower the number.` });
+            if (mcqTarget) mixWarnings(section, mcqTarget, tallyOf(slots));
             selection[section.id] = slots;
         } else {
             const wantType = section.kind === "short" ? "short_question" : "long_question";
             const per = section.choice ? 2 : 1;
             const rule = section.choice ? section.choiceRule : "any";
             const slots = [...kept];
-            const candidates = pool.filter(q => q.contentType === wantType && !used.has(idOf(q)));
+            const candidates = pool.filter(q => q.contentType === wantType && !used.has(idOf(q)) && eligible(q, section));
+            const writtenTarget = targets.get(section.id);
             const byChapter = new Map();
             for (const q of candidates) byChapter.set(idOf(q.chapter), [...(byChapter.get(idOf(q.chapter)) || []), q]);
             const need = section.total - slots.length;
@@ -254,7 +371,38 @@ function generateSelection(config, bank, { seed = "paper", exclude = new Set(), 
             const wanted = need * per;
             const quota = allocate(Math.floor(wanted / unit), groupsFor(section.kind, chapter => Math.floor(Math.min((byChapter.get(chapter) || []).length, spread ? need : Infinity) / unit)));
             const chosen = [];
-            for (const info of chapterInfo.values()) {
+            if (writtenTarget) {
+                // Level mix: every slot holds `per` questions, so each level's target is scaled by it.
+                const got = tallyOf(slots);
+                const goal = Object.fromEntries(COGNITIVE.map(level => [level, writtenTarget[level] * per]));
+                const lists = new Map();
+                for (const [chapterId, list] of byChapter) for (const level of new Set(list.map(q => levelOf(q) || "untagged"))) lists.set(`${chapterId}|${level}`, order(list.filter(q => (levelOf(q) || "untagged") === level)));
+                const owed = new Map([...chapterInfo.keys()].map(chapterId => [chapterId, (quota.get(chapterId) || 0) * unit]));
+                const missing = level => Math.max(0, goal[level] - got[level]);
+                for (;;) {
+                    if (chosen.length >= wanted) break;
+                    const levels = COGNITIVE.filter(level => missing(level) > 0).sort((a, b) => missing(b) - missing(a));
+                    let done = false;
+                    for (const level of levels) {
+                        const chapters = [...chapterInfo.keys()].sort((a, b) => (owed.get(b) || 0) - (owed.get(a) || 0));
+                        for (const chapterId of chapters) {
+                            const list = lists.get(`${chapterId}|${level}`) || [];
+                            const picked = list.shift();
+                            if (!picked) continue;
+                            const own = byChapter.get(chapterId) || [];
+                            own.splice(own.indexOf(picked), 1);
+                            chosen.push(picked);
+                            got[level] += 1;
+                            owed.set(chapterId, Math.max(0, (owed.get(chapterId) || 0) - 1));
+                            consume(section.kind, chapterId, 1);
+                            done = true;
+                            break;
+                        }
+                        if (done) break;
+                    }
+                    if (!done) break;
+                }
+            } else for (const info of chapterInfo.values()) {
                 const list = order(byChapter.get(info.chapter) || []);
                 const count = (quota.get(info.chapter) || 0) * unit;
                 chosen.push(...list.splice(0, count));
@@ -269,30 +417,86 @@ function generateSelection(config, bank, { seed = "paper", exclude = new Set(), 
                 chosen.push(picked);
                 consume(section.kind, richest[0], 1);
             }
+            // Makes OR pairs from a list of questions, following the chapter rule. Returns the pairs, how many had to
+            // break the "different chapters" rule, and what is left over.
+            const pairUp = (list) => {
+                const groups = [];
+                let crossed = 0;
+                const rest = [];
+                if (rule === "different") {
+                    const pools = new Map();
+                    for (const q of list) pools.set(idOf(q.chapter), [...(pools.get(idOf(q.chapter)) || []), q]);
+                    const left = () => [...pools.values()].filter(items => items.length);
+                    // Always pair the two chapters with the most questions left; this keeps every pair apart whenever that is possible.
+                    while (left().length >= 2) {
+                        const [first, second] = shuffled(left(), random).sort((x, y) => y.length - x.length);
+                        groups.push(random() < 0.5 ? [first.pop(), second.pop()] : [second.pop(), first.pop()]);
+                    }
+                    const leftover = left().flat();
+                    while (leftover.length >= 2) { groups.push([leftover.pop(), leftover.pop()]); crossed += 1; }
+                    rest.push(...leftover);
+                } else if (rule === "same") {
+                    const pools = new Map();
+                    for (const q of list) pools.set(idOf(q.chapter), [...(pools.get(idOf(q.chapter)) || []), q]);
+                    const leftover = [];
+                    for (const items of pools.values()) { while (items.length >= 2) groups.push([items.pop(), items.pop()]); leftover.push(...items); }
+                    while (leftover.length >= 2) groups.push([leftover.pop(), leftover.pop()]);
+                    rest.push(...leftover);
+                } else { const mixed = shuffled(list, random); while (mixed.length >= 2) groups.push([mixed.pop(), mixed.pop()]); rest.push(...mixed); }
+                return { groups, crossed, rest };
+            };
             const groups = [];
             let crossed = 0;
+            let unmatched = 0;
             if (per === 1) chosen.forEach(q => groups.push([q]));
-            else if (rule === "different") {
-                const pools = new Map();
-                for (const q of chosen) pools.set(idOf(q.chapter), [...(pools.get(idOf(q.chapter)) || []), q]);
-                const left = () => [...pools.values()].filter(list => list.length);
-                // Always pair the two chapters with the most questions left; this keeps every pair apart whenever that is possible.
-                while (left().length >= 2) {
-                    const [first, second] = shuffled(left(), random).sort((x, y) => y.length - x.length);
-                    groups.push(random() < 0.5 ? [first.pop(), second.pop()] : [second.pop(), first.pop()]);
+            else if (section.sameLevel) {
+                // Both sides of every OR question at the same cognitive level. Each question gets a partner of its own
+                // level, from a different chapter when the chapter rule asks for it: first among the picked questions,
+                // then among those not picked yet.
+                const levelKey = q => levelOf(q) || "untagged";
+                const fits = (a, b) => (rule !== "different" || idOf(a.chapter) !== idOf(b.chapter)) && (rule !== "same" || idOf(a.chapter) === idOf(b.chapter));
+                const spare = [...byChapter.values()].flat();
+                const pairLevel = (picked, extra, wanted) => {
+                    const pool = [...picked];
+                    while (wanted > 0 && (pool.length || extra.length)) {
+                        const fromExtra = !pool.length;
+                        const a = fromExtra ? extra.shift() : pool.shift();
+                        if (fromExtra) consume(section.kind, idOf(a.chapter), 1);
+                        let list = pool, index = pool.findIndex(q => fits(a, q));
+                        if (index < 0) { list = extra; index = extra.findIndex(q => fits(a, q)); }
+                        if (index < 0) {
+                            if (pool.length) { list = pool; index = 0; } else if (extra.length) { list = extra; index = 0; } else { unmatched += 1; break; }
+                            if (rule === "different") crossed += 1;
+                        }
+                        const [b] = list.splice(index, 1);
+                        if (list === extra) consume(section.kind, idOf(b.chapter), 1);
+                        groups.push(random() < 0.5 ? [a, b] : [b, a]);
+                        wanted -= 1;
+                    }
+                };
+                const levels = [...new Set(chosen.map(levelKey))];
+                for (const level of levels) {
+                    const picked = chosen.filter(q => levelKey(q) === level);
+                    const extra = spare.filter(q => levelKey(q) === level);
+                    pairLevel(picked, extra, Math.ceil(picked.length / 2));
+                    // What this level did not use stays available below.
+                    spare.splice(0, spare.length, ...spare.filter(q => levelKey(q) !== level || extra.includes(q)));
                 }
-                const rest = left().flat();
-                while (rest.length >= 2) { groups.push([rest.pop(), rest.pop()]); crossed += 1; }
-            } else if (rule === "same") {
-                const pools = new Map();
-                for (const q of chosen) pools.set(idOf(q.chapter), [...(pools.get(idOf(q.chapter)) || []), q]);
-                const rest = [];
-                for (const list of pools.values()) { while (list.length >= 2) groups.push([list.pop(), list.pop()]); rest.push(...list); }
-                while (rest.length >= 2) groups.push([rest.pop(), rest.pop()]);
-            } else { const mixed = shuffled(chosen, random); while (mixed.length >= 2) groups.push([mixed.pop(), mixed.pop()]); }
+                // Still short of OR questions: make more same-level pairs from what is left, level by level.
+                for (const level of [...new Set(spare.map(levelKey))]) {
+                    if (groups.length >= need) break;
+                    pairLevel([], spare.filter(q => levelKey(q) === level), need - groups.length);
+                }
+                if (unmatched && groups.length < need) warnings.push({ sectionId: section.id, message: `${section.name}: some questions had no partner of the same cognitive level for their OR question. Add questions of that level or turn off "same cognitive level".` });
+            } else {
+                const made = pairUp(chosen);
+                groups.push(...made.groups);
+                crossed += made.crossed;
+            }
             if (crossed) warnings.push({ sectionId: section.id, message: `${section.name}: ${crossed} OR pair${crossed > 1 ? "s" : ""} could not use different chapters. Choose more chapters or give each chapter fewer questions.` });
             for (const group of shuffled(groups, random).slice(0, need)) { slots.push({ questions: group.map(idOf) }); group.forEach(q => used.add(idOf(q))); }
             if (slots.length < section.total) warnings.push({ sectionId: section.id, message: `${section.name}: only ${slots.length} of ${section.total} ${section.kind} questions${section.choice ? " (with choices)" : ""} are available in the chosen chapters.` });
+            if (writtenTarget) mixWarnings(section, Object.fromEntries(COGNITIVE.map(level => [level, writtenTarget[level] * per])), tallyOf(slots));
             selection[section.id] = slots;
         }
     }
@@ -341,7 +545,7 @@ function buildPaper(config, selection, questions, letter = "A", { seed = "paper"
                     options = options.map((option, index) => ({ ...option, key: String.fromCharCode(65 + index) }));
                     const answer = options.find(option => option.correct)?.key || "";
                     key.push({ no: number, answer });
-                    items.push({ type: "mcq", no: number, text: plainMath(q.questionText), options: options.map(({ key: k, text: t }) => ({ key: k, text: t })), answer, image: q.imageUrls?.[0] || "", important: Boolean(q.isImportant) });
+                    items.push({ type: "mcq", id: idOf(q), no: number, text: plainMath(q.questionText), options: options.map(({ key: k, text: t }) => ({ key: k, text: t })), answer, image: q.imageUrls?.[0] || "", important: Boolean(q.isImportant) });
                 }
             }
             const prompt = config.layout.bubbles ? `Fill the relevant bubble against each question. Each part carries ${section.marksEach} ${section.marksEach === 1 ? "mark" : "marks"}.` : `Choose the correct option for each question. Each part carries ${section.marksEach} ${section.marksEach === 1 ? "mark" : "marks"}.`;
@@ -349,7 +553,7 @@ function buildPaper(config, selection, questions, letter = "A", { seed = "paper"
         }
         let writtenSlots = slots;
         if (shuffle) writtenSlots = shuffled(slots, random).map(slot => ({ ...slot, questions: slot.questions.length > 1 && random() < 0.5 ? [...slot.questions].reverse() : slot.questions }));
-        writtenSlots.forEach((slot, index) => items.push({ type: "written", no: index + 1, label: section.kind === "short" ? roman(index + 1) : String(index + 1), marks: section.marksEach, alternatives: slot.questions.map(id => ({ text: plainMath(byId.get(id).questionText), important: Boolean(byId.get(id).isImportant) })) }));
+        writtenSlots.forEach((slot, index) => items.push({ type: "written", no: index + 1, label: section.kind === "short" ? roman(index + 1) : String(index + 1), marks: section.marksEach, alternatives: slot.questions.map(id => ({ id: idOf(id), text: plainMath(byId.get(id).questionText), important: Boolean(byId.get(id).isImportant) })) }));
         const prompt = section.attempt === section.total ? "Answer all the following questions." : `Answer any ${words(section.attempt)} of the following questions.`;
         return { ...section, marks: sectionMarks(section), title: titleOf(section, section.attempt), prompt, number: 0, items };
     });
@@ -369,4 +573,4 @@ const styleOf = (layout = {}) => ({
     credit: layout.credit !== false,
 });
 
-module.exports = { styleOf, hashSeed, normalizeConfig, generateSelection, buildPaper, allocate, plainMath, rng, shuffled, totalMarks, sectionMarks, KINDS, VERSION_LETTERS, MAX_QUESTIONS };
+module.exports = { levelTargets, mixFor, styleOf, hashSeed, normalizeConfig, generateSelection, buildPaper, allocate, plainMath, rng, shuffled, totalMarks, sectionMarks, KINDS, VERSION_LETTERS, MAX_QUESTIONS };

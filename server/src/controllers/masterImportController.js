@@ -18,6 +18,8 @@ exports.importPack = async (req, res, next) => {
         let context;
         try { context = typeof req.body.context === "string" ? JSON.parse(req.body.context || "{}") : req.body.context || {}; } catch { throw Object.assign(new Error("Select the chapter first."), { status: 400 }); }
         const save = ["1", "true"].includes(String(req.body.save || ""));
-        res.json({ success: true, ...(await master.run(files, context, { save, adminId: req.admin?._id })) });
+        let defaultLevel = "";
+        try { defaultLevel = require("../controllers/questionBankController").requestDefaultLevel(req.body); } catch (error) { throw Object.assign(new Error(error.message), { status: 400 }); }
+        res.json({ success: true, ...(await master.run(files, context, { save, adminId: req.admin?._id, defaultLevel })) });
     } catch (error) { send(res, error, next); }
 };

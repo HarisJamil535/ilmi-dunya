@@ -2,6 +2,7 @@ import { useState } from "react";
 import { PenLine, X } from "lucide-react";
 import CustomSelect from "../../shared/CustomSelect";
 import { Button, Field, input } from "./ui";
+import { LEVEL_OPTIONS } from "../components/cognitiveLevels";
 
 const newId = () => `c_${Math.random().toString(36).slice(2, 10)}`;
 const TYPE = { mcq: "mcq", short: "short_question", long: "long_question" };
@@ -12,6 +13,7 @@ export default function CustomQuestionModal({ section, chapters, existing, onClo
   const [options, setOptions] = useState(existing?.options?.map((o) => o.text) || ["", "", "", ""]);
   const [correct, setCorrect] = useState(existing?.correctOption || "A");
   const [chapter, setChapter] = useState(existing?.chapter || "");
+  const [level, setLevel] = useState(existing?.cognitiveLevel || "");
   const [error, setError] = useState("");
   const isMcq = section.kind === "mcq";
 
@@ -19,7 +21,7 @@ export default function CustomQuestionModal({ section, chapters, existing, onClo
     if (!text.trim()) return setError("Write the question first.");
     if (isMcq && options.some((o) => !o.trim())) return setError("Fill in all four options.");
     onSave({
-      _id: existing?._id || newId(), contentType: TYPE[section.kind], questionText: text.trim(), chapter, isCustom: true,
+      _id: existing?._id || newId(), contentType: TYPE[section.kind], questionText: text.trim(), chapter, isCustom: true, ...(level ? { cognitiveLevel: level } : {}),
       ...(isMcq ? { options: options.map((value, i) => ({ key: String.fromCharCode(65 + i), text: value.trim() })), correctOption: correct } : { options: [] }),
     });
   };
@@ -36,6 +38,8 @@ export default function CustomQuestionModal({ section, chapters, existing, onClo
             <input className={input} value={value} maxLength={300} onChange={(e) => setOptions((list) => list.map((o, j) => (j === i ? e.target.value : o)))} placeholder={`Option ${key}`} aria-label={`Option ${key}`} /></div>; })}</div>}
         {chapters.length > 0 && <div><span className="mb-1.5 block text-xs font-extrabold uppercase tracking-[0.1em] text-slate-500">Chapter (optional, for the chapter summary)</span>
           <CustomSelect value={chapter} onChange={setChapter} placeholder="No chapter" options={chapters.map((c) => ({ value: c._id, label: `Chapter ${c.chapterNumber}: ${c.name}` }))} /></div>}
+        <div><span className="mb-1.5 block text-xs font-extrabold uppercase tracking-[0.1em] text-slate-500">Cognitive level (for the balance and the ToS)</span>
+          <CustomSelect value={level} onChange={setLevel} placeholder="Not tagged" options={LEVEL_OPTIONS} /></div>
         {error && <p role="alert" className="rounded-xl bg-rose-50 p-3 text-sm font-bold text-rose-700">{error}</p>}
       </div>
       <div className="flex justify-end gap-2 border-t border-slate-100 p-4"><Button variant="secondary" onClick={onClose}>Cancel</Button><Button onClick={save}>{existing ? "Save changes" : "Add to paper"}</Button></div>

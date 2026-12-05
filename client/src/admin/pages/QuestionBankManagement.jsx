@@ -13,6 +13,8 @@ import DeleteConfirmationModal from "../components/DeleteConfirmationModal";
 import MathText from "../../shared/MathText";
 import ChapterBulkImport from "../components/ChapterBulkImport";
 import ChapterPackUpload from "../components/ChapterPackUpload";
+import { DefaultLevelSelect, LevelBadge, LevelPicker, LevelSelect } from "../components/CognitiveLevel";
+import { LEVEL_OPTIONS } from "../components/cognitiveLevels";
 
 const optionKeys = ["A", "B", "C", "D"];
 
@@ -33,6 +35,7 @@ const defaultForm = {
   examYear: "",
   examSession: "",
   isImportant: false,
+  cognitiveLevel: "",
   board: "",
   class: "",
   group: "",
@@ -96,6 +99,7 @@ const normalizeQuestionForForm = (question) => {
     examYear: question.examYear || "",
     examSession: question.examSession || "",
     isImportant: question.isImportant === true,
+    cognitiveLevel: question.cognitiveLevel || "",
     board: question.board?._id || question.board || "",
     class: question.class?._id || question.class || "",
     group: question.group?._id || question.group || "",
@@ -127,8 +131,12 @@ const QuestionBankManagement = () => {
   const [importBusy, setImportBusy] = useState(false);
   const [importMode, setImportMode] = useState("pack");
   const [topicsVersion, setTopicsVersion] = useState(0);
+  const [defaultLevel, setDefaultLevel] = useState("");
+  const [levelBusy, setLevelBusy] = useState("");
+  const [levelAll, setLevelAll] = useState(null);
+  const [levelMissing, setLevelMissing] = useState(false);
   const [listFilter, setListFilter] = useState(() => Object.fromEntries(
-    ["status", "contentType", "board", "class", "group", "subject", "chapter", "topic", "search", "publishedOnly", "sort", "noTopic"].map((key) => [key, searchParams.get(key) || ""])
+    ["status", "contentType", "board", "class", "group", "subject", "chapter", "topic", "search", "publishedOnly", "sort", "noTopic", "cognitive"].map((key) => [key, searchParams.get(key) || ""])
   ));
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -163,6 +171,7 @@ const QuestionBankManagement = () => {
       if (listFilter.topic) params.set("topic", listFilter.topic);
       if (listFilter.publishedOnly) params.set("publishedOnly", listFilter.publishedOnly);
       if (listFilter.sort) params.set("sort", listFilter.sort);
+      if (listFilter.cognitive) params.set("cognitive", listFilter.cognitive);
       if (listFilter.noTopic === "true") { params.set("noTopic", "true"); params.set("mcqOnly", "true"); }
       if (listFilter.search.trim()) params.set("search", listFilter.search.trim());
       const response = await axiosInstance.get(`/questions?${params.toString()}`);
@@ -367,6 +376,12 @@ const QuestionBankManagement = () => {
       setError("Select a topic for short and long questions.");
       return;
     }
+    if (!form.cognitiveLevel) {
+      setLevelMissing(true);
+      setError("Choose the cognitive level: Knowledge, Understanding or Application.");
+      return;
+    }
+    setLevelMissing(false);
     if (isMcq && form.type === "scenario_mcq" && !form.scenario && (!form.scenarioTitle.trim() || !form.scenarioText.trim())) {
       setError("Select an existing scenario or write a new scenario title and passage.");
       return;
@@ -505,6 +520,7 @@ const QuestionBankManagement = () => {
       data.append("file", file);
       data.append("context", JSON.stringify(context));
       data.append("kind", importKind);
+      if (defaultLevel) data.append("defaultLevel", defaultLevel);
       const response = await axiosInstance.post("/questions/import/preview", data, {
         headers: { "Content-Type": "multipart/form-data" },
       });
@@ -585,10 +601,25 @@ const QuestionBankManagement = () => {
     } catch (err) { setError(err.response?.data?.message || "Unable to move the questions."); }
     finally { setSaving(false); }
   };
+  // Changes the cognitive level of questions: one row, the ticked ones, or everything matching the filters.
+  const applyLevel = async (body, busyKey, text, { reload = true } = {}) => {
+    setLevelBusy(busyKey); setError(""); setMessage("");
+    try {
+      const { data } = await axiosInstance.post("/questions/cognitive-level", body);
+      setMessage(text(data));
+      if (reload) await loadQuestions();
+    } catch (err) { setError(err.response?.data?.message || "Unable to change the cognitive level."); }
+    finally { setLevelBusy(""); }
+  };
+  const changeOneLevel = (question, level) => applyLevel({ ids: [question._id], level }, question._id, () => "Cognitive level updated.", { reload: Boolean(listFilter.cognitive) })
+    .then(() => { if (!listFilter.cognitive) setQuestions((items) => items.map((item) => (item._id === question._id ? { ...item, cognitiveLevel: level || undefined } : item))); });
+  const changeSelectedLevel = (level) => applyLevel({ ids: selectedQuestionIds, level }, "selected", (data) => `${level ? "Set" : "Removed"} the cognitive level of ${data.updated} question${data.updated === 1 ? "" : "s"}.`);
+  const changeAllLevel = (level) => applyLevel({ allMatching: true, expectedTotal: pagination.total, filters: { ...listFilter, search: listFilter.search.trim(), ...(listFilter.noTopic === "true" ? { mcqOnly: "true" } : {}) }, level }, "all", (data) => `${level ? "Set" : "Removed"} the cognitive level of ${data.updated} question${data.updated === 1 ? "" : "s"}.`)
+    .then(() => setLevelAll(null));
   const clearListFilters = () => {
     setPage(1);
     setSelectedQuestionIds([]);
-    setListFilter({ status: "", contentType: "", board: "", class: "", group: "", subject: "", chapter: "", topic: "", search: "", sort: "", noTopic: "" });
+    setListFilter({ status: "", contentType: "", board: "", class: "", group: "", subject: "", chapter: "", topic: "", search: "", sort: "", noTopic: "", cognitive: "" });
   };
   const pageQuestionIds = questions.map((question) => question._id);
   const allPageSelected = pageQuestionIds.length > 0 && pageQuestionIds.every((id) => selectedQuestionIds.includes(id));
@@ -758,6 +789,12 @@ const QuestionBankManagement = () => {
                 </Field>
               </div>
 
+              <div className="mt-4">
+                <p className="mb-2 text-xs font-extrabold uppercase tracking-[0.12em] text-slate-500">Cognitive level <span className="text-rose-600">*</span></p>
+                <LevelPicker value={form.cognitiveLevel} invalid={levelMissing && !form.cognitiveLevel} onChange={(value) => { setLevelMissing(false); setForm({ ...form, cognitiveLevel: value }); }} />
+                <p className="mt-2 text-xs text-slate-500">FBISE level of this question. Only admins and the paper maker see it; students never do.</p>
+              </div>
+
               <details className="mt-4 rounded-xl border border-slate-200 px-4 py-3">
                 <summary className="cursor-pointer text-sm font-bold text-slate-700">Optional question details</summary>
                 <div className="mt-4 grid gap-4 lg:grid-cols-3">
@@ -842,6 +879,16 @@ const QuestionBankManagement = () => {
                 />
               </Field>
             </div>
+            <div className="w-full sm:w-60">
+              <Field label="Cognitive level">
+                <SmartSelect
+                  value={listFilter.cognitive || ""}
+                  onChange={(value) => updateListFilter({ cognitive: value })}
+                  options={[...LEVEL_OPTIONS, { value: "untagged", label: "Untagged" }]}
+                  placeholder="All levels"
+                />
+              </Field>
+            </div>
             <label className={`inline-flex cursor-pointer items-center gap-2 rounded-xl border px-4 py-3 text-sm font-bold transition ${listFilter.noTopic === "true" ? "border-amber-300 bg-amber-50 text-amber-800" : "border-slate-200 text-slate-600 hover:border-primary"}`}>
               <input type="checkbox" className="h-4 w-4 accent-amber-600" checked={listFilter.noTopic === "true"} onChange={(event) => updateListFilter({ noTopic: event.target.checked ? "true" : "", topic: "" })} />
               Only MCQs without a topic
@@ -916,6 +963,20 @@ const QuestionBankManagement = () => {
                 {selectedQuestionIds.length ? `${selectedQuestionIds.length} selected` : `${pagination.total} matching the current filters`}
               </p>
               <div className="flex flex-wrap gap-2">
+                {selectedQuestionIds.length > 0 && (
+                  <select aria-label="Set the cognitive level of the selected questions" disabled={Boolean(levelBusy)} value="" onChange={(event) => { if (event.target.value) changeSelectedLevel(event.target.value === "none" ? "" : event.target.value); }} className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs font-black text-slate-700 outline-none focus:border-primary disabled:opacity-60">
+                    <option value="">Set level of selected…</option>
+                    {LEVEL_OPTIONS.map((level) => <option key={level.value} value={level.value}>{level.label}</option>)}
+                    <option value="none">Remove level (untagged)</option>
+                  </select>
+                )}
+                {hasScopeFilter && pagination.total > 0 && (
+                  <select aria-label="Set the cognitive level of all matching questions" disabled={Boolean(levelBusy)} value="" onChange={(event) => { if (event.target.value) setLevelAll({ level: event.target.value === "none" ? "" : event.target.value }); }} className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs font-black text-slate-700 outline-none focus:border-primary disabled:opacity-60">
+                    <option value="">Set level of all matching ({pagination.total})…</option>
+                    {LEVEL_OPTIONS.map((level) => <option key={level.value} value={level.value}>{level.label}</option>)}
+                    <option value="none">Remove level (untagged)</option>
+                  </select>
+                )}
                 {selectedQuestionIds.length > 0 && listTopics.length > 0 && (
                   <div className="w-64"><SmartSelect size="sm" searchable value="" disabled={saving} onChange={moveSelectedToTopic} options={listTopics.map((topic) => ({ value: topic._id, label: `${topic.topicNumber} · ${topic.name}` }))} placeholder="Move selected to a topic..." /></div>
                 )}
@@ -929,6 +990,16 @@ const QuestionBankManagement = () => {
                     <Trash2 className="h-4 w-4" /> Remove all matching ({pagination.total})
                   </button>
                 )}
+              </div>
+            </div>
+          )}
+
+          {levelAll && (
+            <div role="alertdialog" aria-label="Confirm the cognitive level change" className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3">
+              <p className="text-sm font-bold text-amber-900">{levelAll.level ? <>Set <LevelBadge level={levelAll.level} /> on all <b>{pagination.total}</b> matching questions?</> : <>Remove the cognitive level from all <b>{pagination.total}</b> matching questions?</>} Questions already tagged are overwritten.</p>
+              <div className="flex gap-2">
+                <button type="button" disabled={levelBusy === "all"} onClick={() => setLevelAll(null)} className="rounded-xl px-4 py-2 text-xs font-black text-slate-600 hover:bg-white">Cancel</button>
+                <button type="button" disabled={levelBusy === "all"} onClick={() => changeAllLevel(levelAll.level)} className="rounded-xl bg-primary px-4 py-2 text-xs font-black text-white hover:bg-primary-dark disabled:opacity-60">{levelBusy === "all" ? "Changing..." : `Change ${pagination.total} questions`}</button>
               </div>
             </div>
           )}
@@ -956,7 +1027,8 @@ const QuestionBankManagement = () => {
                         <td className="px-3 py-4 font-black text-slate-500">{((page - 1) * PAGE_SIZE) + index + 1}</td>
                         <td className="max-w-xl px-3 py-4">
                           <p dir={question.contentLanguage === "ur" ? "rtl" : "ltr"} lang={question.contentLanguage === "ur" ? "ur" : "en"} className={`font-bold leading-6 text-slate-900 ${question.contentLanguage === "ur" ? "urdu-content text-lg" : ""}`}><MathText text={question.questionText} /></p>
-                          <div className="mt-2 flex flex-wrap gap-1.5">
+                          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                            <LevelSelect level={question.cognitiveLevel} disabled={levelBusy === question._id} onChange={(level) => changeOneLevel(question, level)} label={`Cognitive level of question ${((page - 1) * PAGE_SIZE) + index + 1}`} />
                             {["short_question", "long_question"].includes(question.contentType) && (
                               <button type="button" role="switch" aria-checked={Boolean(question.isImportant)} aria-label={`Important: ${question.questionText}`} disabled={importancePending.includes(question._id)} onClick={() => toggleImportance(question)} className="inline-flex min-h-11 items-center gap-2 rounded-md px-1 text-xs font-semibold text-slate-600 disabled:cursor-wait disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary">
                                 <span className={`relative inline-flex h-6 w-10 shrink-0 items-center rounded-full transition-colors ${question.isImportant ? "bg-red-600" : "bg-slate-300"}`}><span className={`h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${question.isImportant ? "translate-x-5" : "translate-x-1"}`} /></span>
@@ -1029,6 +1101,7 @@ const QuestionBankManagement = () => {
             <div>
               <p className="text-sm text-slate-600">Select the syllabus location above, download a template, fill in questions, then upload it here.</p>
               <div className="mt-4 max-w-sm">
+                <div className="mb-4"><DefaultLevelSelect value={defaultLevel} disabled={importBusy} onChange={(value) => { setDefaultLevel(value); setImportPreview(null); setImportRows([]); }} /></div>
                 <Field label="Bulk question type">
                   <SmartSelect value={importKind} disabled={importBusy} onChange={(value) => { setImportKind(value); setImportPreview(null); setImportRows([]); }} options={[{ value: "standard_mcq", label: "Standard MCQs" }, { value: "scenario_mcq", label: "Scenario MCQs" }, { value: "short_question", label: "Short questions" }, { value: "long_question", label: "Long questions" }]} />
                 </Field>

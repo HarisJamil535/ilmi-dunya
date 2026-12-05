@@ -34,7 +34,7 @@ export const newConfig = () => ({
   sections: sectionsFromTemplate("full"),
   layout: { mode: "single", paper: "A4", pages: 2, font: "arial", fontSize: "normal", spacing: "normal", titleStyle: "bold", watermark: { kind: "none", text: "", imageUrl: "", strength: "light" }, credit: true, bubbles: true, cutLine: "back", subjectiveNewPage: false },
   versions: ["A"],
-  options: { importantFirst: true, avoidRepeats: false, difficulty: "mixed" },
+  options: { importantFirst: true, avoidRepeats: false, difficulty: "mixed", cognitiveMix: { mode: "none", knowledge: 30, understanding: 30, application: 40, includeUntagged: false, perSection: {} } },
 });
 
 export const KIND_LABEL = { mcq: "MCQs", short: "Short questions", long: "Long questions" };

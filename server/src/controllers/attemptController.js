@@ -14,6 +14,8 @@ const { withLock } = require("../services/keyedLock");
 const { startBlocker, attemptExpiry, orderOptions, resultsWithheld, withholdScores } = require("../services/attemptRules");
 const { timingOf, attemptSeconds } = require("../services/testTiming");
 
+// The result page: the question, its options, the right answer and explanation. No admin-only labels.
+const resultQuestionSelect = "type contentType questionText contentLanguage options imageUrls imageAlt difficulty marks estimatedTimeSeconds scenario correctOption explanation";
 const attemptQuestionSelect = "type questionText contentLanguage options imageUrls imageAlt difficulty marks estimatedTimeSeconds scenario";
 
 const previewAttempt = async (req, res) => {
@@ -275,6 +277,8 @@ const getResult = async (req, res) => {
         .populate("assessment", "title type board class group subject chapter topic totalMarks passingMarks showCorrectAnswers showResultImmediately")
         .populate({
             path: "answers.question",
+            // Only what the result page shows. (Before, every field of the question was sent, internal ones included.)
+            select: resultQuestionSelect,
             populate: { path: "scenario", select: "title scenarioText contentLanguage" },
         })
         .lean();
