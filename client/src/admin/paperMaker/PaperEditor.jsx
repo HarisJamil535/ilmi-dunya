@@ -16,6 +16,7 @@ import PaperStyle from "./PaperStyle";
 import QuestionPicker from "./QuestionPicker";
 import { BalanceBar, CognitiveMixPanel } from "./CognitiveMix";
 import TosPanel from "./TosPanel";
+import ErrorBoundary from "../components/ErrorBoundary";
 import { mixOf, mixProblem } from "./cognitiveMix";
 import { LevelBadge } from "../components/CognitiveLevel";
 import { Button, Field, Pill, Stepper, Toggle, card, input } from "./ui";
@@ -399,7 +400,9 @@ export default function PaperEditor() {
       </Section>
 
       <Section number={5} title="Cognitive level mix" hint="Optional. Decide how many questions of each FBISE level (Knowledge, Understanding, Application) the paper gets. The level is never printed on the paper." aside={mixOf(config).mode !== "none" && !mixError ? <Pill tone="violet">Mix on</Pill> : null}>
-        <CognitiveMixPanel config={config} outline={outline} edit={edit} />
+        <ErrorBoundary label="The cognitive level mix" resetLabel="Switch the mix off" resetKey={config.options?.cognitiveMix?.mode} onReset={() => edit((c) => ({ ...c, options: { ...c.options, cognitiveMix: { mode: "none", scope: "paper", knowledge: 30, understanding: 30, application: 40, includeUntagged: false, perSection: {} } } }))}>
+          <CognitiveMixPanel config={config} outline={outline} edit={edit} />
+        </ErrorBoundary>
       </Section>
 
       <Section number={6} title="Look and watermark" hint="Choose the font, text size and spacing, and add a watermark if you like. You can also turn off the “Prepared by IlmiDunya” line at the bottom.">
@@ -433,7 +436,7 @@ export default function PaperEditor() {
         <p className="text-xs text-slate-500">Swap a question with the arrow, move it up or down, remove it, add one from the bank, or write your own.</p>
       </div>
       {warnings.map((w) => <AdminAlert key={w.message} type="error">{w.message}</AdminAlert>)}
-      <BalanceBar config={config} selection={selection} questions={bank.questions} />
+      <ErrorBoundary label="The cognitive balance"><BalanceBar config={config} selection={selection} questions={bank.questions} /></ErrorBoundary>
       {busy === "generate" && !Object.keys(selection).length && <AdminLoader label="Picking questions..." />}
       {config.sections.map((section) => { const slots = selection[section.id] || []; const have = questionsInSlots(slots); const needs = section.kind === "mcq" ? section.total : section.total * (section.choice ? 2 : 1);
         return <div key={section.id} className={card}>
@@ -503,7 +506,7 @@ export default function PaperEditor() {
         </div>
         <p className="text-xs text-slate-500">The PDF is exact and ready to print. Word can be edited. The answer key is for teachers only. Downloads save the paper first.</p>
       </div>
-      <TosPanel paperId={paperId} dirty={dirty} save={save} version={version} download={download} blobMessage={blobMessage} onError={(text) => setNotice({ type: "error", text })} />
+      <ErrorBoundary label="The Table of Specifications"><TosPanel paperId={paperId} dirty={dirty} save={save} version={version} download={download} blobMessage={blobMessage} onError={(text) => setNotice({ type: "error", text })} /></ErrorBoundary>
       {busy === "preview" || !papers ? <AdminLoader label="Building the preview..." /> : <div className="overflow-x-auto pb-2"><PaperPreview papers={papers} version={version} showAnswers={showAnswers} logoUrl={config.header.logoUrl} /></div>}
     </section>}
 

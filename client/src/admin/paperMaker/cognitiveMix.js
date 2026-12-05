@@ -96,10 +96,10 @@ export function needsByKind(config) {
 // Questions the bank has in the chosen chapters (and topics, if only some are ticked), per kind and level.
 export function availability(config, outline) {
   const out = Object.fromEntries(KINDS.map((kind) => [kind, { knowledge: 0, understanding: 0, application: 0, untagged: 0 }]));
-  for (const item of config.scope.chapters) {
+  for (const item of config.scope?.chapters || []) {
     const chapter = outline?.chapters?.find((entry) => entry._id === item.chapter);
     if (!chapter) continue;
-    const sources = item.topics?.length ? chapter.topics.filter((topic) => item.topics.includes(topic._id)) : [chapter];
+    const sources = item.topics?.length ? (chapter.topics || []).filter((topic) => item.topics.includes(topic._id)) : [chapter];
     for (const source of sources) for (const level of [...COGNITIVE, "untagged"]) for (const kind of KINDS) out[kind][level] += source.levels?.[level]?.[kind] || 0;
   }
   return out;

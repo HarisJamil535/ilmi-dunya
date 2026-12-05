@@ -1,5 +1,6 @@
 import { lazy, Suspense } from "react";
-import { Navigate, Routes, Route } from "react-router-dom";
+import { Navigate, Routes, Route, useLocation } from "react-router-dom";
+import ErrorBoundary from "../admin/components/ErrorBoundary";
 
 import AdminLayout from "../admin/layout/AdminLayout";
 import ProtectedRoutes from "../admin/components/ProtectedRoutes";
@@ -46,8 +47,10 @@ const CoordinationFile = lazy(() => import("@/admin/coordination/CoordinationFil
 const WeekEditor = lazy(() => import("@/admin/coordination/WeekEditor"));
 
 const AdminRoutes = () => {
+    const location = useLocation();
     return (
-        <ThemeProvider scope="admin"><Suspense fallback={<PageLoader label="Loading admin workspace..." />}>
+        // An unexpected error on one admin page shows a message (and clears when you go to another page), never a blank screen.
+        <ThemeProvider scope="admin"><ErrorBoundary fullPage label="This page" resetKey={location.pathname} resetLabel="Try again"><Suspense fallback={<PageLoader label="Loading admin workspace..." />}>
             <Routes>
                 <Route path="/admin/login" element={<AdminLogin />} />
 
@@ -91,7 +94,7 @@ const AdminRoutes = () => {
 
                 <Route path="/admin/*" element={<NotFound admin />} />
             </Routes>
-        </Suspense></ThemeProvider>
+        </Suspense></ErrorBoundary></ThemeProvider>
     );
 };
 
