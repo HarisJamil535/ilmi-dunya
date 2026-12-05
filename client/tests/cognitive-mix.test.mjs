@@ -83,3 +83,18 @@ test("each section separately: the screen and the server agree, and every sectio
   assert.match(mixProblem({ ...mix, perSection: { ...mix.perSection, S2: { knowledge: 20, understanding: 50, application: 40 } } }, named), /Section 2: its cognitive levels add up to 110%/);
   assert.equal(mixProblem({ ...mix, knowledge: 1, understanding: 1, application: 1 }, named), "", "the paper-wide numbers are not used per section");
 });
+
+test("the live numbers never throw on unusual data (topics ticked but the chapter list has no topics, missing counts, odd saved papers)", () => {
+  const config = configOf([{ kind: "mcq", total: 13, marksEach: 1 }, { kind: "short", total: 11, attempt: 11, marksEach: 2, choice: true }], { mode: "percent", knowledge: 30, understanding: 30, application: 40, perSection: {} });
+  const ticked = { ...config, scope: { ...config.scope, chapters: [{ chapter: ids.chapter, topics: ["t1"] }] } };
+  for (const outline of [undefined, null, {}, { chapters: [] }, { chapters: [{ _id: ids.chapter }] }, { chapters: [{ _id: ids.chapter, topics: null, levels: null }] }, { chapters: [{ _id: ids.chapter, topics: [{ _id: "t1" }], levels: { knowledge: null } }] }]) {
+    assert.doesNotThrow(() => shortages(ticked, outline));
+    assert.doesNotThrow(() => availability(ticked, outline));
+    assert.doesNotThrow(() => shortages(config, outline));
+  }
+  for (const options of [undefined, {}, { cognitiveMix: null }, { cognitiveMix: { mode: "none" } }, { cognitiveMix: { mode: "percent" } }, { cognitiveMix: { mode: "percent", perSection: null } }]) {
+    assert.doesNotThrow(() => plan({ ...config, options }));
+    assert.doesNotThrow(() => needsByKind({ ...config, options }));
+  }
+  assert.doesNotThrow(() => availability({ ...config, scope: {} }, { chapters: [] }), "even a paper without a chapter list");
+});
