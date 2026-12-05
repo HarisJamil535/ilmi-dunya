@@ -221,6 +221,7 @@ const SERVER_ALLOWED = [
     "services/cognitive.js",
     "services/masterImport.js", // admin upload
     "services/paperEngine.js", // admin paper maker
+    "services/tosDocument.js", // teacher's Table of Specifications (admin paper maker)
 ];
 
 test("students cannot receive the level: only reviewed admin files may mention it on the server", () => {

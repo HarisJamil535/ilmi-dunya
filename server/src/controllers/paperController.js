@@ -11,7 +11,8 @@ const School = require("../models/School");
 const QuestionPaper = require("../models/QuestionPaper");
 const mediaStore = require("../services/mediaStore");
 const { fail } = require("../services/publishing");
-const { LEVELS } = require("../services/cognitive");
+const { LEVELS, parseLevel } = require("../services/cognitive");
+const tosDocument = require("../services/tosDocument");
 const engine = require("../services/paperEngine");
 const pbaController = require("./pbaPaperController");
 const pbaPaper = require("../services/pbaPaper");
@@ -142,6 +143,9 @@ function cleanCustom(list) {
         const questionText = cleanText(item.questionText, 1500);
         if (!questionText) continue;
         const entry = { _id: item._id, contentType: item.contentType, questionText, chapter: mongoose.isValidObjectId(item.chapter) ? String(item.chapter) : "", isCustom: true };
+        // The teacher may give their own question a cognitive level too (admin-only, used by the mix and the ToS).
+        const level = parseLevel(item.cognitiveLevel);
+        if (level) entry.cognitiveLevel = level;
         if (item.contentType === "mcq") {
             const options = (Array.isArray(item.options) ? item.options : []).slice(0, 4).map((option, i) => ({ key: String.fromCharCode(65 + i), text: cleanText(option?.text, 300) }));
             if (options.length < 2 || options.some(option => !option.text) || !options.some(option => option.key === item.correctOption)) continue;
@@ -341,4 +345,34 @@ const uploadLogo = async (req, res) => {
     res.status(201).json({ success: true, logoUrl: await mediaStore.storeImage(req.file.buffer, "paper-logo") });
 };
 
-module.exports = { scenarioGroup, catalog, schools, outline, browse, generate, suggest, preview, list, getOne, create, update, remove, duplicate, exportPaper, uploadLogo };
+// The Table of Specifications of a saved paper: ?format=json (on-screen preview), docx or pdf; ?version=A..D.
+// It is built from the printed paper, so its question numbers are the ones each version shows.
+const tableOfSpecifications = (req, res, next) => renderTurn(async () => {
+    try {
+        const stored = await loadOwned(req);
+        if (stored.config?.kind === "pba") fail("A Table of Specifications is made for question papers only.");
+        const format = ["docx", "pdf"].includes(req.query.format) ? req.query.format : "json";
+        if (format !== "json" && !exportAllowed(id(req.admin._id))) fail("You have exported many papers in the last hour. Please try again a little later.", 429);
+        const config = engine.normalizeConfig(stored.config);
+        const { papers } = await paperFor(config, stored.selection, stored.seed, stored.custom);
+        if (!papers.some(paper => paper.sections.some(section => section.items.length))) fail("This paper has no questions yet. Pick the questions first.");
+        const letter = String(req.query.version || config.versions[0]).toUpperCase();
+        const paper = papers.find(item => item.version === letter) || papers[0];
+        const ids = [...new Set(Object.values(stored.selection || {}).flat().flatMap(slot => slot.questions || []).map(String))].filter(value => mongoose.isValidObjectId(value));
+        const bankRows = ids.length ? await Question.find({ _id: { $in: ids } }).select("+cognitiveLevel chapter topic").lean() : [];
+        const questions = new Map([...bankRows.map(q => [id(q), { cognitiveLevel: q.cognitiveLevel, chapter: id(q.chapter), topic: id(q.topic) }]), ...cleanCustom(stored.custom).map(q => [q._id, { cognitiveLevel: q.cognitiveLevel, chapter: q.chapter || "" }])]);
+        const chapterIds = config.scope.chapters.map(item => item.chapter);
+        const topicIds = [...new Set(bankRows.map(q => id(q.topic)).filter(Boolean))];
+        const [chapters, topics] = await Promise.all([
+            Chapter.find({ _id: { $in: chapterIds } }).select("name chapterNumber").lean(),
+            topicIds.length ? Topic.find({ _id: { $in: topicIds } }).select("topicNumber").lean() : [],
+        ]);
+        const data = tosDocument.buildTos({ paper, config, questions, chapters, topics, title: stored.title });
+        if (format === "json") return res.json({ success: true, tos: data, version: paper.version, versions: config.versions });
+        const buffer = format === "docx" ? await tosDocument.renderTosDocx(data) : await tosDocument.renderTosPdf(data);
+        const file = [safeName(config.header.subjectTitle || stored.title), safeName(config.header.examName), "Table-of-Specifications", config.versions.length > 1 ? `Version-${paper.version}` : ""].filter(Boolean).join("_");
+        res.set({ "Content-Type": MIME[format], "Content-Disposition": `attachment; filename="${file}.${format}"`, "Content-Length": String(buffer.length), "Cache-Control": "private, no-store" }).send(buffer);
+    } catch (error) { next(error); }
+});
+
+module.exports = { scenarioGroup, catalog, schools, outline, browse, generate, suggest, preview, list, getOne, create, update, remove, duplicate, exportPaper, uploadLogo, tableOfSpecifications };

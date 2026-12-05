@@ -79,13 +79,21 @@ function readPercents(source, label) {
     if (sum !== 100) fail(`${label}: the cognitive level percentages add up to ${sum}%, they must add up to 100%.`);
     return values;
 }
+// scope "paper": one mix for the whole paper (a section may still have its own); scope "sections": every
+// section has its own mix (for example MCQs 30/40/30 and short questions 20/50/30).
 function normalizeMix(input, sections) {
-    if (!input || !["percent", "levels"].includes(input.mode)) return { mode: "none", includeUntagged: false, perSection: {} };
-    const mix = { mode: input.mode, ...readPercents(input, "Cognitive level mix"), includeUntagged: Boolean(input.includeUntagged), perSection: {} };
+    if (!input || !["percent", "levels"].includes(input.mode)) return { mode: "none", scope: "paper", includeUntagged: false, perSection: {} };
+    const scope = input.scope === "sections" ? "sections" : "paper";
+    const perSection = {};
     for (const section of sections) {
-        if (input.perSection?.[section.id]) mix.perSection[section.id] = readPercents(input.perSection[section.id], `${section.name} cognitive level mix`);
+        if (input.perSection?.[section.id]) perSection[section.id] = readPercents(input.perSection[section.id], `${section.name} cognitive level mix`);
+        else if (scope === "sections") fail(`${section.name}: set its cognitive level mix, or choose one mix for the whole paper.`);
     }
-    return mix;
+    // With a mix per section the paper-wide numbers are not used; they are kept only if valid.
+    let paper = { knowledge: 30, understanding: 30, application: 40 };
+    if (scope === "paper") paper = readPercents(input, "Cognitive level mix");
+    else { try { paper = readPercents(input, "Cognitive level mix"); } catch { /* not used */ } }
+    return { mode: input.mode, scope, ...paper, includeUntagged: Boolean(input.includeUntagged), perSection };
 }
 // The mix (percentages) that applies to one section, or null when the paper has none.
 function mixFor(config, section) {
@@ -480,7 +488,7 @@ function buildPaper(config, selection, questions, letter = "A", { seed = "paper"
                     options = options.map((option, index) => ({ ...option, key: String.fromCharCode(65 + index) }));
                     const answer = options.find(option => option.correct)?.key || "";
                     key.push({ no: number, answer });
-                    items.push({ type: "mcq", no: number, text: plainMath(q.questionText), options: options.map(({ key: k, text: t }) => ({ key: k, text: t })), answer, image: q.imageUrls?.[0] || "", important: Boolean(q.isImportant) });
+                    items.push({ type: "mcq", id: idOf(q), no: number, text: plainMath(q.questionText), options: options.map(({ key: k, text: t }) => ({ key: k, text: t })), answer, image: q.imageUrls?.[0] || "", important: Boolean(q.isImportant) });
                 }
             }
             const prompt = config.layout.bubbles ? `Fill the relevant bubble against each question. Each part carries ${section.marksEach} ${section.marksEach === 1 ? "mark" : "marks"}.` : `Choose the correct option for each question. Each part carries ${section.marksEach} ${section.marksEach === 1 ? "mark" : "marks"}.`;
@@ -488,7 +496,7 @@ function buildPaper(config, selection, questions, letter = "A", { seed = "paper"
         }
         let writtenSlots = slots;
         if (shuffle) writtenSlots = shuffled(slots, random).map(slot => ({ ...slot, questions: slot.questions.length > 1 && random() < 0.5 ? [...slot.questions].reverse() : slot.questions }));
-        writtenSlots.forEach((slot, index) => items.push({ type: "written", no: index + 1, label: section.kind === "short" ? roman(index + 1) : String(index + 1), marks: section.marksEach, alternatives: slot.questions.map(id => ({ text: plainMath(byId.get(id).questionText), important: Boolean(byId.get(id).isImportant) })) }));
+        writtenSlots.forEach((slot, index) => items.push({ type: "written", no: index + 1, label: section.kind === "short" ? roman(index + 1) : String(index + 1), marks: section.marksEach, alternatives: slot.questions.map(id => ({ id: idOf(id), text: plainMath(byId.get(id).questionText), important: Boolean(byId.get(id).isImportant) })) }));
         const prompt = section.attempt === section.total ? "Answer all the following questions." : `Answer any ${words(section.attempt)} of the following questions.`;
         return { ...section, marks: sectionMarks(section), title: titleOf(section, section.attempt), prompt, number: 0, items };
     });
