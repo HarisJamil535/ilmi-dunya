@@ -90,7 +90,7 @@ export function CognitiveMixPanel({ config, outline, edit }) {
 
   return <div className="space-y-5">
     <div role="radiogroup" aria-label="Cognitive level mix" className="grid gap-3 sm:grid-cols-3">
-      {MODES.map(([key, name, note]) => <label key={key} className={`cursor-pointer rounded-2xl border-2 p-4 transition ${mix.mode === key ? "border-primary bg-primary-soft" : "border-slate-200 hover:border-primary-muted"}`}>
+      {MODES.map(([key, name, note]) => <label key={key} className={`relative cursor-pointer rounded-2xl border-2 p-4 transition ${mix.mode === key ? "border-primary bg-primary-soft" : "border-slate-200 hover:border-primary-muted"}`}>
         <input type="radio" name="cognitiveMixMode" className="sr-only" checked={mix.mode === key} onChange={() => setMode(key)} />
         <span className="block font-black text-slate-900">{name}</span><span className="mt-1 block text-xs leading-5 text-slate-500">{note}</span>
       </label>)}
@@ -100,7 +100,7 @@ export function CognitiveMixPanel({ config, outline, edit }) {
       <div>
         <p className="mb-2 text-xs font-extrabold uppercase tracking-[0.1em] text-slate-500">Apply the mix to</p>
         <div role="radiogroup" aria-label="Apply the mix to" className="grid gap-2 sm:grid-cols-2">
-          {[["paper", "The whole paper", "One ratio, shared out over every section in proportion to its marks."], ["sections", "Each section separately", "For example MCQs 30 · 40 · 30 and short questions 20 · 50 · 30."]].map(([key, name, note]) => <label key={key} className={`flex cursor-pointer flex-col rounded-2xl border-2 px-4 py-3 transition ${(mix.scope || "paper") === key ? "border-primary bg-primary-soft" : "border-slate-200 hover:border-primary-muted"}`}>
+          {[["paper", "The whole paper", "One ratio, shared out over every section in proportion to its marks."], ["sections", "Each section separately", "For example MCQs 30 · 40 · 30 and short questions 20 · 50 · 30."]].map(([key, name, note]) => <label key={key} className={`relative flex cursor-pointer flex-col rounded-2xl border-2 px-4 py-3 transition ${(mix.scope || "paper") === key ? "border-primary bg-primary-soft" : "border-slate-200 hover:border-primary-muted"}`}>
             <input type="radio" name="cognitiveMixScope" className="sr-only" checked={(mix.scope || "paper") === key} onChange={() => setScope(key)} />
             <span className="text-sm font-black text-slate-900">{name}</span><span className="text-xs leading-5 text-slate-500">{note}</span>
           </label>)}

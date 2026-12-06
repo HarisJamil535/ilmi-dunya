@@ -18,7 +18,7 @@ const AdminLayout = () => {
   const { pathname } = useLocation();
 
   return (
-    <div className="admin-theme-root fixed inset-0 flex h-dvh min-h-0 overflow-hidden bg-bg-main">
+    <div className="admin-theme-root fixed inset-0 flex h-dvh min-h-0 overflow-clip bg-bg-main">
        <Sidebar /> 
       <main aria-label="Admin workspace" className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain scroll-pt-20 p-3 pt-20 sm:p-4 sm:pt-20 md:scroll-pt-6 md:p-6">
         <AdminBackButton />
