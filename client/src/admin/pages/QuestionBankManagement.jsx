@@ -1077,8 +1077,12 @@ const QuestionBankManagement = () => {
           <summary className="cursor-pointer text-base font-black text-slate-900">Bulk upload from Excel <span className="ml-2 rounded-full bg-primary-soft px-2.5 py-1 text-xs font-black text-primary-dark">Topics and every question type of a chapter in one go</span></summary>
           <div className="pt-4">
           <div role="tablist" aria-label="Upload method" className="mb-5 grid max-w-3xl gap-1 rounded-2xl bg-slate-100 p-1 sm:grid-cols-3">
-            {[["pack", "Chapter pack · topics + all questions"], ["chapter", "Many files · one per topic"], ["single", "One file"]].map(([value, label]) => <button key={value} type="button" role="tab" aria-selected={importMode === value} onClick={() => setImportMode(value)} disabled={importBusy} className={`rounded-xl px-3 py-2.5 text-sm font-black transition ${importMode === value ? "bg-white text-primary shadow-sm" : "text-slate-500 hover:text-slate-800"}`}>{label}</button>)}
+            {[["pack", "Chapter pack · one Excel, all sheets (recommended)"], ["chapter", "Many files · one per topic"], ["single", "One file · one question type"]].map(([value, label]) => <button key={value} type="button" role="tab" aria-selected={importMode === value} onClick={() => setImportMode(value)} disabled={importBusy} className={`rounded-xl px-3 py-2.5 text-sm font-black transition ${importMode === value ? "bg-white text-primary shadow-sm" : "text-slate-500 hover:text-slate-800"}`}>{label}</button>)}
           </div>
+          {importMode !== "pack" && <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-primary/20 bg-primary-soft/60 p-4 text-sm text-slate-700">
+            <p><b className="text-slate-900">Want everything for the chapter in one Excel file?</b> The Chapter pack template has separate sheets for Topics, MCQs, Scenario MCQs, Short and Long questions. This tab handles {importMode === "chapter" ? "separate files, one per topic" : "one question type at a time"}.</p>
+            <button type="button" onClick={() => setImportMode("pack")} disabled={importBusy} className="shrink-0 rounded-xl bg-primary px-4 py-2.5 text-sm font-black text-white hover:brightness-110">Open Chapter pack</button>
+          </div>}
           {importMode === "pack" ? (form.board && form.class && form.group && form.subject && form.chapter
             ? <ChapterPackUpload
                 key={form.chapter}
