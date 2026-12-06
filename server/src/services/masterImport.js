@@ -348,10 +348,11 @@ const ORDER = {
     long_question: ["topic", "question", "level", "important"],
 };
 // withTopic: false for the "one file per topic" files, where the topic is the number in the file name.
-function sheetData(kind, { withTopic = true, topicNumber = "" } = {}) {
+function sheetData(kind, { withTopic = true, topicNumber = "", topics = [] } = {}) {
     if (kind === "topics") {
         const keys = ["topicNumber", "topicName", "description", "youtube"];
-        return { data: [keys.map((k) => ({ value: COL[k][0], type: String, ...(COL[k][2] ? HEAD_REQUIRED : HEAD_OPTIONAL) })), keys.map((k) => cell(COL[k][3], EXAMPLE))], columns: keys.map((k) => ({ width: COL[k][1] })), stickyRowsCount: 1 };
+        const body = topics.length ? topics.map((t) => [cell(String(t.topicNumber || ""), {}), cell(t.name || "", {}), cell(t.description || "", {}), null]) : [keys.map((k) => cell(COL[k][3], EXAMPLE))];
+        return { data: [keys.map((k) => ({ value: COL[k][0], type: String, ...(COL[k][2] ? HEAD_REQUIRED : HEAD_OPTIONAL) })), ...body], columns: keys.map((k) => ({ width: COL[k][1] })), stickyRowsCount: 1 };
     }
     const keys = ORDER[kind].filter((k) => withTopic || k !== "topic");
     const example = (k) => (SAMPLES[kind][k] !== undefined ? SAMPLES[kind][k] : k === "topic" ? topicNumber || COL.topic[3] : COL[k][3] || "");
@@ -379,11 +380,19 @@ const COMMON_GUIDE = [
 ];
 const GUIDES = {
     workbook: ["CHAPTER PACK: the topics and every question of one chapter in ONE Excel file", "",
-        "HOW TO USE", "   1. Fill only the tabs you need (Topics, MCQs, Scenario MCQs, Short Questions, Long Questions). Empty or deleted tabs are skipped.",
-        "   2. Topics tab: one row per topic. Topic Number (like 1.1) and Topic Name are required. Description and YouTube Link are optional.",
-        "   3. Question tabs: write the topic in the Topic column, as its number (1.1) or its name. Write it once: empty cells use the topic above.",
-        "   4. Upload this file in Question Bank > Bulk upload > Chapter pack.", "", ...COLOUR_GUIDE, "", ...LEVELS_GUIDE, "", "NOTES", ...COMMON_GUIDE.map((l) => `   ${l}`),
-        "   Tip: if Excel turns the topic number 1.10 into 1.1, write the topic's name in the Topic column, or format the column as Text."],
+        "WHAT IS IN THIS FILE (one tab for each)",
+        "   Topics           the topic number and name of every topic of the chapter",
+        "   MCQs             standard multiple choice questions",
+        "   Scenario MCQs    MCQs that share a reading passage (scenario)",
+        "   Short Questions  short written questions",
+        "   Long Questions   long written questions", "",
+        "HOW TO USE: 3 EASY STEPS",
+        "   STEP 1  Open the Topics tab. If your chapter's topics are already listed, leave them. Otherwise add one row per topic (Topic Number like 7.1, and Topic Name).",
+        "   STEP 2  Open each question tab you need and add your questions, one per row. In the Topic column write the topic number (for example 7.1.1).",
+        "           You can write the topic once: empty Topic cells use the topic above. Do not fill a tab you have no questions for: it is skipped.",
+        "   STEP 3  Save the file and upload it in Question Bank > Bulk upload > Chapter pack. You see a preview first and nothing is saved until you confirm.", "",
+        ...COLOUR_GUIDE, "", ...LEVELS_GUIDE, "", "COLUMN HELP", ...COMMON_GUIDE.map((l) => `   ${l}`),
+        "   Tip: if Excel turns the topic number 1.10 into 1.1, write the topic's name in the Topic column instead, or format the column as Text."],
     zip: ["CHAPTER PACK AS SEPARATE FILES (one file for each kind of question)", "",
         "HOW TO USE", "   1. Fill only the files you need: 1 Topics, 2 MCQs, 3 Scenario MCQs, 4 Short Questions, 5 Long Questions. Delete the rest.",
         "   2. In each question file write the topic in the Topic column (number like 1.1, or name). Empty cells use the topic above.",
@@ -409,7 +418,7 @@ const safeName = (value) => String(value).replace(/[\\/:*?"<>|]+/g, "-").trim();
 async function template(format, { topics = [], kind = "standard_mcq" } = {}) {
     if (format === "zip") {
         const zip = new JSZip();
-        for (const { kind: k, tab, file } of KINDS) zip.file(file, await xlsx([guideSheet("zip"), { ...sheetData(k), sheet: tab }]));
+        for (const { kind: k, tab, file } of KINDS) zip.file(file, await xlsx([guideSheet("zip"), { ...sheetData(k, { topics, topicNumber: topics[0]?.topicNumber }), sheet: tab }]));
         zip.file("READ ME.txt", GUIDES.zip.join("\r\n"));
         return { buffer: await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" }), name: "chapter-pack-files.zip", type: "application/zip" };
     }
@@ -428,7 +437,7 @@ async function template(format, { topics = [], kind = "standard_mcq" } = {}) {
         const spec = KINDS.find((k) => k.kind === kind) || KINDS[1];
         return { buffer: await xlsx([{ ...sheetData(spec.kind, { withTopic: false }), sheet: spec.tab }, guideSheet("single")]), name: `${spec.kind}-import-template.xlsx`, type: MIME };
     }
-    return { buffer: await xlsx([guideSheet("workbook"), ...KINDS.map(({ kind: k, tab }) => ({ ...sheetData(k), sheet: tab }))]), name: "chapter-pack.xlsx", type: MIME };
+    return { buffer: await xlsx([guideSheet("workbook"), ...KINDS.map(({ kind: k, tab }) => ({ ...sheetData(k, { topics, topicNumber: topics[0]?.topicNumber }), sheet: tab }))]), name: "chapter-pack.xlsx", type: MIME };
 }
 
 module.exports = { run, template, kindFromName, kindFromHeaders, readQuestionRows, findHeader, letterOf, KINDS };

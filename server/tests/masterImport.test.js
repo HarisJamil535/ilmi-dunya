@@ -273,3 +273,17 @@ test("chapter pack: the older layout without a Cognitive Level column is held ba
         assert.equal(filled.summary.add, 1);
     } finally { db.restore(); }
 });
+
+test("chapter workbook: the Topics tab is pre-filled with the chapter's topics and the other tabs are separate", async () => {
+    const topics = [{ topicNumber: "7.1", name: "Start", description: "Intro" }, { topicNumber: "7.1.1", name: "Concept" }];
+    const out = await master.template("workbook", { topics });
+    assert.deepEqual(await sheetNames(out.buffer), ["Instructions", "Topics", "MCQs", "Scenario MCQs", "Short Questions", "Long Questions"]);
+    const rows = await readSheet(out.buffer, "Topics");
+    assert.deepEqual(rows.slice(1).map((r) => [r[0], r[1]]), [["7.1", "Start"], ["7.1.1", "Concept"]]);
+    const db = fakeDb({ topics: topics.map((t) => ({ ...t, _id: id() })) });
+    try {
+        const result = await master.run([file(out.buffer, out.name)], ctx);
+        assert.equal(result.summary.errors, 0);
+        assert.equal(result.summary.add, 0, "listed topics already exist and example rows are ignored");
+    } finally { db.restore(); }
+});
