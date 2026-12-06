@@ -66,7 +66,7 @@ export default function ChapterPackUpload({ context, chapter, onImported }) {
   const download = async (format) => {
     setDownloading(format); setError("");
     try {
-      const response = await axiosInstance.get("/questions/master/template", { responseType: "blob", params: { format } });
+      const response = await axiosInstance.get("/questions/master/template", { responseType: "blob", params: { format, chapter: context.chapter } });
       const url = URL.createObjectURL(response.data);
       const link = Object.assign(document.createElement("a"), { href: url, download: format === "zip" ? "chapter-pack-files.zip" : "chapter-pack.xlsx" });
       document.body.appendChild(link); link.click(); link.remove();

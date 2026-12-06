@@ -8,8 +8,8 @@ exports.template = async (req, res, next) => {
     try {
         const format = ["zip", "topicfiles"].includes(req.query.format) ? req.query.format : "workbook";
         let topics = [];
-        if (format === "topicfiles" && require("mongoose").isValidObjectId(req.query.chapter)) {
-            topics = await require("../models/Topic").find({ chapter: req.query.chapter }).select("topicNumber name").lean();
+        if (require("mongoose").isValidObjectId(req.query.chapter)) {
+            topics = await require("../models/Topic").find({ chapter: req.query.chapter }).select("topicNumber name description").lean();
             const part = (n) => String(n || "").split(".").map((x) => parseInt(x, 10) || 0);
             topics.sort((a, b) => { const A = part(a.topicNumber), B = part(b.topicNumber); for (let i = 0; i < Math.max(A.length, B.length); i++) if ((A[i] || 0) !== (B[i] || 0)) return (A[i] || 0) - (B[i] || 0); return 0; });
         }
