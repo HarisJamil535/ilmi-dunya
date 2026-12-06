@@ -18,23 +18,39 @@ const parseTags = (tags) => {
     return [];
 };
 
+// Friendly Excel headings ("Question", "Option A", "Cognitive Level") and the older code-style ones (questionText, optionA…).
+const SHEET_FIELDS = {
+    questiontext: "questionText", question: "questionText", mcq: "questionText",
+    optiona: "optionA", optionb: "optionB", optionc: "optionC", optiond: "optionD",
+    correctoption: "correctOption", correctanswer: "correctOption", correct: "correctOption", answer: "correctOption",
+    cognitivelevel: "cognitiveLevel", cognitive: "cognitiveLevel",
+    explanation: "explanation", difficulty: "difficulty", language: "language",
+    isimportant: "isImportant", important: "isImportant",
+    scenariotitle: "scenarioTitle", scenariotext: "scenarioText", scenario: "scenarioText", passage: "scenarioText",
+    marks: "marks", examyear: "examYear", examsession: "examSession",
+};
 const rowsFromSheetData = (sheetData) => {
     if (!Array.isArray(sheetData) || !Array.isArray(sheetData[0])) {
         throw new Error("The first worksheet is empty. Add the column headings and at least one question.");
     }
     const headers = (sheetData[0] || []).map((header) => {
         const text = String(header || "").trim();
-        return text.toLowerCase().replace(/[^a-z]/g, "") === "cognitivelevel" ? "cognitiveLevel" : text;
+        return SHEET_FIELDS[text.toLowerCase().replace(/[^a-z]/g, "")] || text;
     });
     const missing = ["questionText"].filter((header) => !headers.includes(header));
-    if (missing.length) throw new Error(`Missing Excel columns: ${missing.join(", ")}. Please use the downloaded template.`);
+    if (missing.length) throw new Error("The Question column was not found. Keep the headings of the downloaded template (Question, Option A, Cognitive Level…).");
+    let scenarioText = "", scenarioTitle = "";
     return sheetData.slice(1).map((row) => {
         const item = {};
         headers.forEach((header, index) => {
             if (header) item[header] = row[index] ?? "";
         });
+        // The passage of a scenario is written once; the rows below it use the same one.
+        if (String(item.scenarioText || "").trim()) { scenarioText = item.scenarioText; scenarioTitle = item.scenarioTitle || ""; }
+        else if (scenarioText && "scenarioText" in item) { item.scenarioText = scenarioText; item.scenarioTitle = item.scenarioTitle || scenarioTitle; }
+        if (item.scenarioText && !String(item.scenarioTitle || "").trim()) item.scenarioTitle = String(item.scenarioText).replace(/\s+/g, " ").slice(0, 60).trim();
         return item;
-    }).filter((item) => Object.values(item).some((value) => String(value || "").trim()));
+    }).filter((item) => !/^example\s*[:：]/i.test(String(item.questionText || "").trim()) && Object.values(item).some((value) => String(value || "").trim()));
 };
 
 const sheetFromRows = (name, rows) => {
@@ -791,34 +807,14 @@ const importCommit = async (req, res) => {
 const downloadImportTemplate = async (req, res) => {
     const kind = req.query?.kind || "standard_mcq";
     if (!importKinds.includes(kind)) return res.status(400).json({ message: "Choose a valid question type." });
-    const written = ["short_question", "long_question"].includes(kind);
-    // cognitiveLevel: Knowledge, Understanding or Application (required; or pick a default level when uploading).
-    const simpleHeaders = written ? ["questionText", "cognitiveLevel", "isImportant", "language"] : ["questionText", "optionA", "optionB", "optionC", "optionD", "correctOption", "cognitiveLevel", "explanation", "language"];
-    let sampleRows = [
-        ["What type of motion repeats after equal intervals of time?", "Periodic motion", "Random motion", "Linear motion", "Projectile motion", "A", "Knowledge", "Periodic motion repeats after equal intervals of time.", "en"],
-        ["Why does a pendulum take the same time for every swing of small angle?", "Its time period depends only on its length", "Its mass changes", "Gravity stops", "Air pushes it", "A", "Understanding", "For small angles the time period depends on the length and gravity, not on the amplitude.", "en"],
-    ];
-    if (written) sampleRows = [[kind === "short_question" ? "Define periodic motion." : "Explain periodic motion with examples and describe the time period of a pendulum.", kind === "short_question" ? "Knowledge" : "Understanding", "true", "en"], [kind === "short_question" ? "What is one oscillation?" : "Design an experiment to measure the time period of a pendulum and calculate g.", kind === "short_question" ? "Knowledge" : "Application", "false", "en"]];
-    if (kind === "scenario_mcq") {
-        simpleHeaders.push("scenarioTitle", "scenarioText");
-        sampleRows = sampleRows.map((row) => [...row, "Pendulum experiment", "A student observes a pendulum moving back and forth at regular intervals. Read this passage and answer the related questions."]);
-    }
-    const data = [
-        simpleHeaders.map((header) => ({ value: header, type: String, fontWeight: "bold", backgroundColor: "#EEF2FF" })),
-        ...sampleRows.map((row) => row.map((value) => ({ value, type: typeof value === "number" ? Number : String }))),
-    ];
-
-    const buffer = await writeXlsxFile(data, {
-        columns: simpleHeaders.map((header) => ({ width: header === "questionText" || header === "explanation" ? 60 : 24 })),
-        stickyRowsCount: 1,
-    }).toBuffer();
-
-    res.setHeader("Content-Disposition", `attachment; filename=${kind}-import-template.xlsx`);
-    res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-    res.send(buffer);
+    const file = await require("../services/masterImport").template("single", { kind });
+    res.setHeader("Content-Disposition", `attachment; filename=${file.name}`);
+    res.setHeader("Content-Type", file.type);
+    res.send(file.buffer);
 };
 
 module.exports = {
+    rowsFromSheetData,
     cleanQuestionPayload,
     normalizeImportRow,
     validateImportRow,

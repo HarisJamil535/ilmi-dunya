@@ -173,3 +173,103 @@ test("chapter pack: tab and file names, and column headings, are read loosely", 
     assert.equal(master.letterOf("(c)", {}), "C");
     assert.equal(master.letterOf("Newton", { optionA: "Joule", optionB: "Newton" }), "B", "the answer written as the option's text");
 });
+
+// ---- the three upload formats a teacher downloads: chapter pack, one file per topic, one file ----
+const { readSheet } = require("read-excel-file/node");
+const bank = require("../src/controllers/questionBankController");
+const sheetNames = async (buffer) => (await require("read-excel-file/node").default(buffer)).map((s) => s.sheet);
+
+test("templates: every template tells which headings are required and explains the cognitive level", async () => {
+    for (const format of ["workbook", "single"]) {
+        const buffer = (await master.template(format, { kind: "short_question" })).buffer;
+        const names = await sheetNames(buffer);
+        assert.ok(names.includes("Instructions"), `${format} has an Instructions tab`);
+        const lines = (await readSheet(buffer, "Instructions")).map((r) => r[0]).join("\n");
+        for (const word of ["Knowledge", "Understanding", "Application", "required", "Cognitive"]) assert.ok(lines.includes(word), `${format} instructions mention ${word}`);
+    }
+    // the importers read the first worksheet of a single file: it must be the data, not the instructions
+    for (const kind of ["standard_mcq", "scenario_mcq", "short_question", "long_question"]) {
+        const first = (await sheetNames((await master.template("single", { kind })).buffer))[0];
+        assert.notEqual(first, "Instructions");
+    }
+});
+
+test("one file per topic: the template makes a file per topic and kind, named with the topic number", async () => {
+    const topics = [{ topicNumber: "7.1", name: "Start" }, { topicNumber: "7.1.1", name: "Concept" }];
+    const out = await master.template("topicfiles", { topics });
+    const zip = await JSZip.loadAsync(out.buffer);
+    const names = Object.keys(zip.files).sort();
+    assert.equal(names.length, 8);
+    for (const n of ["7.1 MCQs.xlsx", "7.1 Scenario MCQs.xlsx", "7.1.1 Short Questions.xlsx", "7.1.1 Long Questions.xlsx"]) assert.ok(names.includes(n), n);
+    assert.equal(master.kindFromName("7.1.1 Scenario MCQs.xlsx"), "scenario_mcq");
+    assert.equal(master.kindFromName("7.1.1 Short Questions.xlsx"), "short_question");
+    assert.equal(master.kindFromName("7.1.1 Long Questions.xlsx"), "long_question");
+    assert.equal(master.kindFromName("7.1.1 MCQs.xlsx"), "standard_mcq");
+    const mcq = await readSheet(await zip.file("7.1 MCQs.xlsx").async("nodebuffer"));
+    assert.ok(!mcq[0].includes("Topic"), "no Topic column: the topic is the file name");
+    assert.ok(mcq[0].includes("Cognitive Level"));
+});
+
+test("one file: the friendly headings (and the old code-style ones) are read, the Example row is ignored, levels are checked", async () => {
+    const sheet = (rows) => writeXlsxFile([{ data: rows.map((r) => r.map((v) => ({ value: v, type: String }))), sheet: "Data" }]).toBuffer();
+    const filled = await sheet([
+        ["Question", "Option A", "Option B", "Option C", "Option D", "Correct Answer", "Cognitive Level", "Explanation", "Difficulty"],
+        ["Example: ignore me", "a", "b", "c", "d", "A", "Knowledge", "", ""],
+        ["What is 2+2?", "3", "4", "5", "6", "B", "Knowledge", "", "easy"],
+        ["Why does ice float?", "Less dense", "More dense", "Magic", "Wind", "a", "understanding", "", ""],
+        ["No level here", "x", "y", "", "", "A", "", "", ""],
+        ["Wrong level", "x", "y", "", "", "A", "Memorise", "", ""],
+    ]);
+    const rows = bank.rowsFromSheetData(await readSheet(filled));
+    assert.equal(rows.length, 4, "the Example row is skipped");
+    const checked = rows.map((r) => { const row = bank.normalizeImportRow(r, "standard_mcq", {}); return bank.validateImportRow(row, { topic: "t" }); });
+    assert.deepEqual(checked.map((e) => e.length), [0, 0, 1, 1]);
+    assert.match(checked[2].join(" "), /ognitive level is required/);
+    assert.match(checked[3].join(" "), /Memorise/);
+    // a default level fills only the empty cell, never the misspelt one
+    const withDefault = rows.map((r) => bank.validateImportRow(bank.normalizeImportRow(r, "standard_mcq", { level: "knowledge" }), { topic: "t" }).length);
+    assert.deepEqual(withDefault, [0, 0, 0, 1]);
+    // old code-style headings still work
+    const oldStyle = bank.rowsFromSheetData(await readSheet(await sheet([["questionText", "optionA", "optionB", "correctOption", "cognitiveLevel"], ["Q?", "x", "y", "A", "Application"]])));
+    assert.equal(bank.validateImportRow(bank.normalizeImportRow(oldStyle[0], "standard_mcq", {}), { topic: "t" }).length, 0);
+    // a scenario passage written once is shared by the rows below it
+    const sc = bank.rowsFromSheetData(await readSheet(await sheet([["Scenario", "Question", "Option A", "Option B", "Correct Answer", "Cognitive Level"], ["Sara runs a shop.", "Q1?", "x", "y", "A", "Knowledge"], ["", "Q2?", "x", "y", "B", "Application"]])));
+    assert.equal(sc[1].scenarioText, "Sara runs a shop.");
+    assert.ok(sc[1].scenarioTitle);
+});
+
+test("chapter pack: a teacher-filled workbook (new layout with Cognitive Level) saves every kind with its level", async () => {
+    const db = fakeDb();
+    try {
+        const base = await master.template("workbook");
+        const book = (rowsByTab) => writeXlsxFile(Object.entries(rowsByTab).map(([tab, rows]) => ({ sheet: tab, data: rows.map((r) => r.map((v) => (v === "" ? null : { value: v, type: String }))) }))).toBuffer();
+        const pack = await book({
+            Topics: [["Topic Number", "Topic Name", "Description", "YouTube Link"], ["7.1", "Start", "", ""], ["7.2", "Grow", "", ""]],
+            MCQs: [["Topic", "Question", "Option A", "Option B", "Option C", "Option D", "Correct Answer", "Cognitive Level", "Explanation", "Difficulty"], ["7.1", "Q1?", "a", "b", "c", "d", "A", "Knowledge", "", ""], ["", "Q2?", "a", "b", "c", "d", "B", "Application", "", "hard"]],
+            "Short Questions": [["Topic", "Question", "Cognitive Level", "Important"], ["7.2", "Define it.", "Knowledge", "yes"], ["7.2", "Explain it.", "Understanding", "no"]],
+            "Long Questions": [["Topic", "Question", "Cognitive Level", "Important"], ["7.2", "Design it.", "Application", ""]],
+            "Scenario MCQs": [["Topic", "Scenario", "Question", "Option A", "Option B", "Option C", "Option D", "Correct Answer", "Cognitive Level", "Explanation", "Difficulty"], ["7.1", "Sara runs a shop.", "Sq1?", "a", "b", "", "", "A", "Understanding", "", ""], ["", "", "Sq2?", "a", "b", "", "", "B", "Application", "", ""]],
+        });
+        assert.ok(base.buffer.length > 0);
+        const checked = await master.run([file(pack, "mine.xlsx")], ctx);
+        assert.equal(checked.summary.errors, 0, JSON.stringify(checked.summary));
+        const saved = await master.run([file(pack, "mine.xlsx")], ctx, { save: true, adminId: id() });
+        assert.equal(saved.imported.topics, 2);
+        const levels = db.questions.map((q) => q.cognitiveLevel).sort();
+        assert.deepEqual(levels, ["application", "application", "application", "knowledge", "knowledge", "understanding", "understanding"]);
+        assert.equal(db.questions.length, 7);
+    } finally { db.restore(); }
+});
+
+test("chapter pack: the older layout without a Cognitive Level column is held back, and a default level fills it", async () => {
+    const db = fakeDb({ topics: [{ _id: id(), name: "Start", topicNumber: "7.1" }] });
+    try {
+        const old = await writeXlsxFile([{ sheet: "Short Questions", data: [["Topic", "Question", "Important"], ["7.1", "Define entrepreneurship.", "yes"]].map((r) => r.map((v) => ({ value: v, type: String }))) }]).toBuffer();
+        const held = await master.run([file(old, "old.xlsx")], ctx);
+        assert.equal(held.summary.errors, 1);
+        assert.match(JSON.stringify(held), /ognitive level/);
+        const filled = await master.run([file(old, "old.xlsx")], ctx, { defaultLevel: "knowledge" });
+        assert.equal(filled.summary.errors, 0);
+        assert.equal(filled.summary.add, 1);
+    } finally { db.restore(); }
+});

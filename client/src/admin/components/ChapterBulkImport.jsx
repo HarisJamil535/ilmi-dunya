@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { AlertTriangle, CheckCircle2, FileSpreadsheet, Loader2, Trash2, UploadCloud } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Download, FileSpreadsheet, Loader2, Trash2, UploadCloud } from "lucide-react";
 import axiosInstance from "@/api/axios";
 import SmartSelect from "../../shared/CustomSelect";
 import { IMPORT_KINDS, detectKind, isWrittenKind, matchTopic } from "./chapterImportMatching";
@@ -23,6 +23,19 @@ const summaryText = (file) => {
  * is in its name ("2.3 MCQs.xlsx"), and its type comes from words like "short" or "long".
  */
 export default function ChapterBulkImport({ context, chapter, topics, onImported }) {
+  const [downloading, setDownloading] = useState(false);
+  const [downloadError, setDownloadError] = useState("");
+  const downloadTemplate = async () => {
+    setDownloading(true); setDownloadError("");
+    try {
+      const response = await axiosInstance.get("/questions/master/template", { responseType: "blob", params: { format: "topicfiles", chapter: context.chapter } });
+      const url = URL.createObjectURL(response.data);
+      const link = Object.assign(document.createElement("a"), { href: url, download: "topic-files.zip" });
+      document.body.appendChild(link); link.click(); link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+    } catch (e) { setDownloadError(e?.response?.data?.message || "The template could not be downloaded. Please try again."); }
+    finally { setDownloading(false); }
+  };
   const [files, setFiles] = useState([]);
   const [defaultKind, setDefaultKind] = useState("standard_mcq");
   const [defaultLevel, setDefaultLevel] = useState("");
@@ -128,6 +141,13 @@ export default function ChapterBulkImport({ context, chapter, topics, onImported
       <div className="mt-2 flex flex-wrap gap-2 font-mono text-xs">
         {[`${topics[0]?.topicNumber || "2.1"} MCQs.xlsx`, `${topics[0]?.topicNumber || "2.1"} short.xlsx`, `${topics[1]?.topicNumber || "2.2"} long.xlsx`, `${topics[1]?.topicNumber || "2.2"} scenario.xlsx`].map((example) => <span key={example} className="rounded-lg bg-white px-2 py-1 font-bold text-primary-dark ring-1 ring-primary/15">{example}</span>)}
       </div>
+      <div className="mt-3 flex flex-wrap items-center gap-3">
+        <button type="button" disabled={downloading} onClick={downloadTemplate} className="inline-flex items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-sm font-black text-primary-dark ring-1 ring-primary/20 hover:ring-primary disabled:opacity-60">
+          {downloading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}Download the template files <span className="font-semibold text-slate-400">(one for every topic{topics.length ? `: ${topics.length}` : ""})</span>
+        </button>
+        <span className="text-xs text-slate-500">A ZIP with MCQ, scenario, short and long files for each topic, already named with its number. Keep the ones you need.</span>
+      </div>
+      {downloadError && <p role="alert" className="mt-2 text-xs font-bold text-rose-600">{downloadError}</p>}
       <p className="mt-2 text-xs text-slate-500">Check the matches below before importing; you can change any topic or type. Questions already in the question bank are skipped, so uploading a file again is safe.</p>
     </div>
 
