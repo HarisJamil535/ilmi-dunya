@@ -40,9 +40,8 @@ for (const contentType of ['short_question', 'long_question']) {
         let buffer;
         await downloadImportTemplate({ query: { kind: contentType } }, { setHeader() {}, send(value) { buffer = value; } });
         const rows = await readSheet(buffer);
-        assert.deepEqual(rows[0], ['questionText', 'cognitiveLevel', 'isImportant', 'language']);
-        assert.equal(rows[1][2], 'true');
-        assert.equal(rows[2][2], 'false');
-        assert.ok(rows.slice(1).every((row) => ['Knowledge', 'Understanding', 'Application'].includes(row[1])), 'every sample row shows a cognitive level');
+        assert.deepEqual(rows[0], ['Question', 'Cognitive Level', 'Important']);
+        assert.ok(rows.length >= 2 && /^Example:/.test(rows[1][0]), 'the sample row is marked as an example');
+        assert.ok(['Knowledge', 'Understanding', 'Application'].includes(rows[1][1]), 'the sample row shows a cognitive level');
     });
 }

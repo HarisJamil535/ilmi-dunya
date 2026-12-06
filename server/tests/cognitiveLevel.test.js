@@ -96,7 +96,7 @@ test("per-type Excel templates carry a cognitiveLevel column with sample values"
         let buffer;
         await bank.downloadImportTemplate({ query: { kind } }, { setHeader() {}, send(value) { buffer = value; } });
         const sheet = await readSheet(buffer);
-        const column = sheet[0].indexOf("cognitiveLevel");
+        const column = sheet[0].indexOf("Cognitive Level");
         assert.ok(column > 0, `${kind} has the column`);
         assert.ok(sheet.slice(1).every((row) => parseLevel(row[column])), `${kind} sample rows use real level words`);
     }

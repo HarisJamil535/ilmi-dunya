@@ -321,48 +321,114 @@ async function run(files, context, { save = false, adminId, defaultLevel = "" } 
 }
 
 // ---- the templates ----
-const HEAD = { fontWeight: "bold", backgroundColor: "#EDE9FE", color: "#3B0764" };
+// One look for every template: purple headings are REQUIRED columns, light headings are optional.
+const HEAD_REQUIRED = { fontWeight: "bold", backgroundColor: "#5B21B6", color: "#FFFFFF" };
+const HEAD_OPTIONAL = { fontWeight: "bold", backgroundColor: "#EDE9FE", color: "#3B0764" };
+const HEAD_LEVEL = { fontWeight: "bold", backgroundColor: "#B45309", color: "#FFFFFF" };
 const cell = (value, extra = {}) => (value === "" || value === undefined ? null : { value, type: typeof value === "number" ? Number : String, ...extra });
 const EXAMPLE = { color: "#6B7280", fontStyle: "italic" };
-const SHEETS = {
-    topics: { headers: ["Topic Number", "Topic Name", "Description", "YouTube Link"], widths: [16, 46, 50, 46], example: ["1.1", "Example: Introduction to the chapter", "A short summary (optional)", "https://www.youtube.com/watch?v=xxxxxxxxxxx (optional)"] },
-    standard_mcq: { headers: ["Topic", "Question", "Option A", "Option B", "Option C", "Option D", "Correct Answer", "Cognitive Level", "Explanation", "Difficulty"], widths: [16, 60, 26, 26, 26, 26, 16, 20, 44, 14], example: ["1.1", "Example: Which unit measures force?", "Newton", "Joule", "Watt", "Pascal", "A", "Knowledge", "The newton is the SI unit of force.", "easy"] },
-    scenario_mcq: { headers: ["Topic", "Scenario", "Question", "Option A", "Option B", "Option C", "Option D", "Correct Answer", "Cognitive Level", "Explanation", "Difficulty"], widths: [16, 60, 50, 24, 24, 24, 24, 16, 20, 40, 14], example: ["1.1", "A student pushes a trolley… (write the passage once)", "Example: What happens when the push is doubled?", "It accelerates more", "It stops", "Nothing", "It floats", "A", "Understanding", "", "medium"] },
-    short_question: { headers: ["Topic", "Question", "Cognitive Level", "Important"], widths: [16, 80, 20, 14], example: ["1.1", "Example: Define force.", "Knowledge", "yes"] },
-    long_question: { headers: ["Topic", "Question", "Cognitive Level", "Important"], widths: [16, 80, 20, 14], example: ["1.1", "Example: Design an experiment to verify Newton's second law and calculate the acceleration.", "Application", "no"] },
+const LEVEL_NOTE = "Knowledge, Understanding or Application";
+// [heading, width, required, example for MCQ/scenario/short/long]
+const COL = {
+    topicNumber: ["Topic Number", 16, true, "1.1"], topicName: ["Topic Name", 46, true, "Example: Introduction to the chapter"], description: ["Description", 50, false, "A short summary (optional)"], youtube: ["YouTube Link", 46, false, "https://www.youtube.com/watch?v=xxxxxxxxxxx (optional)"],
+    topic: ["Topic", 14, true, "1.1"], scenario: ["Scenario", 60, true, "A student pushes a trolley… (write the passage once, on the first row)"],
+    question: ["Question", 62, true, null], optionA: ["Option A", 26, true, null], optionB: ["Option B", 26, true, null], optionC: ["Option C", 26, false, null], optionD: ["Option D", 26, false, null],
+    correct: ["Correct Answer", 15, true, "A"], level: ["Cognitive Level", 20, true, null], explanation: ["Explanation", 44, false, null], difficulty: ["Difficulty", 12, false, "easy"], important: ["Important", 11, false, "yes"],
 };
-const GUIDE = [
-    "CHAPTER PACK: add the topics and all the questions of one chapter in one upload",
-    "",
-    "1. Fill in only the tabs you have. Leave the others empty (or delete them): anything missing is simply skipped.",
-    "2. Topics tab: one row per topic. Topic Number (like 1.1) and Topic Name are required; Description and YouTube Link are optional.",
-    "3. Question tabs: write the topic in the Topic column, as its number (1.1) or its name. You can write it once: empty Topic cells use the topic above.",
-    "4. MCQs: Correct Answer is A, B, C or D. Explanation and Difficulty (easy, medium, hard) are optional.",
-    "5. Scenario MCQs: write the Scenario passage on its first row only. Rows below with an empty Scenario cell use the same passage.",
-    "6. Short and long questions: Important can be yes or no (optional).",
-    "7. COGNITIVE LEVEL (required for every question): Knowledge, Understanding or Application. Knowledge = recall (define, state, list, name). Understanding = explain, describe, compare, why/how. Application = solve, calculate, design, justify, use in a new situation.",
-    "   Students never see this level. A row with a missing or misspelt level is NOT saved until you fix it, unless you choose a default level for the whole upload on the upload screen (it fills only the empty cells).",
-    "8. Urdu questions are detected automatically.",
-    "9. The grey example rows (they start with 'Example:') are ignored. Delete or overwrite them.",
-    "10. Upload this file, or a ZIP of separate files (one per tab), or several files together. You see a preview first and nothing is saved until you confirm.",
-    "11. Uploading the same file again is safe: topics and questions that already exist are skipped.",
-    "Tip: if Excel changes the topic number 1.10 into 1.1, write the topic's name in the Topic column instead, or format the column as Text.",
-];
-function sheetData(kind) {
-    const spec = SHEETS[kind];
-    return { data: [spec.headers.map((value) => ({ value, type: String, ...HEAD })), spec.example.map((value) => cell(value, EXAMPLE))], columns: spec.widths.map((width) => ({ width })), stickyRowsCount: 1 };
+const SAMPLES = {
+    standard_mcq: { question: "Example: Which unit measures force?", optionA: "Newton", optionB: "Joule", optionC: "Watt", optionD: "Pascal", level: "Knowledge", explanation: "The newton is the SI unit of force." },
+    scenario_mcq: { question: "Example: What happens when the push is doubled?", optionA: "It accelerates more", optionB: "It stops", optionC: "Nothing", optionD: "It floats", level: "Understanding", explanation: "", difficulty: "medium" },
+    short_question: { question: "Example: Define force.", level: "Knowledge" },
+    long_question: { question: "Example: Design an experiment to verify Newton's second law and calculate the acceleration.", level: "Application", important: "no" },
+};
+const ORDER = {
+    standard_mcq: ["topic", "question", "optionA", "optionB", "optionC", "optionD", "correct", "level", "explanation", "difficulty"],
+    scenario_mcq: ["topic", "scenario", "question", "optionA", "optionB", "optionC", "optionD", "correct", "level", "explanation", "difficulty"],
+    short_question: ["topic", "question", "level", "important"],
+    long_question: ["topic", "question", "level", "important"],
+};
+// withTopic: false for the "one file per topic" files, where the topic is the number in the file name.
+function sheetData(kind, { withTopic = true, topicNumber = "" } = {}) {
+    if (kind === "topics") {
+        const keys = ["topicNumber", "topicName", "description", "youtube"];
+        return { data: [keys.map((k) => ({ value: COL[k][0], type: String, ...(COL[k][2] ? HEAD_REQUIRED : HEAD_OPTIONAL) })), keys.map((k) => cell(COL[k][3], EXAMPLE))], columns: keys.map((k) => ({ width: COL[k][1] })), stickyRowsCount: 1 };
+    }
+    const keys = ORDER[kind].filter((k) => withTopic || k !== "topic");
+    const example = (k) => (SAMPLES[kind][k] !== undefined ? SAMPLES[kind][k] : k === "topic" ? topicNumber || COL.topic[3] : COL[k][3] || "");
+    return {
+        data: [keys.map((k) => ({ value: COL[k][0], type: String, ...(k === "level" ? HEAD_LEVEL : COL[k][2] ? HEAD_REQUIRED : HEAD_OPTIONAL) })), keys.map((k) => cell(example(k), EXAMPLE))],
+        columns: keys.map((k) => ({ width: COL[k][1] })), stickyRowsCount: 1,
+    };
 }
-const guideSheet = () => ({ data: GUIDE.map((line, i) => [{ value: line, type: String, ...(i === 0 ? { fontWeight: "bold" } : {}) }]), sheet: "Instructions", columns: [{ width: 130 }] });
+const LEVELS_GUIDE = [
+    "COGNITIVE LEVEL: required for every question (students never see it)",
+    "   Knowledge       recall: define, state, list, name, identify, what is…",
+    "   Understanding   explain, describe, compare, differentiate, why / how…",
+    "   Application     solve, calculate, design, justify, use in a new situation…",
+    `   Type one of: ${LEVEL_NOTE}. A row with an empty or misspelt level is not saved until you fix it,`,
+    "   unless you choose a default level on the upload screen (it fills only the empty cells).",
+];
+const COLOUR_GUIDE = ["HEADING COLOURS", "   Dark purple = required column.   Light purple = optional column.   Orange = Cognitive Level (required)."];
+const COMMON_GUIDE = [
+    "MCQs: Correct Answer is A, B, C or D. Option C and D can stay empty for a 2-option question. Difficulty is easy, medium or hard (optional).",
+    "Scenario MCQs: write the Scenario passage on its first row only; rows below with an empty Scenario cell use the same passage.",
+    "Short and long questions: Important can be yes or no (optional).",
+    "Urdu questions are detected automatically.",
+    "The grey rows that start with 'Example:' are ignored. Delete or overwrite them.",
+    "Uploading the same file again is safe: questions and topics that already exist are skipped. You see a preview first; nothing is saved until you confirm.",
+];
+const GUIDES = {
+    workbook: ["CHAPTER PACK: the topics and every question of one chapter in ONE Excel file", "",
+        "HOW TO USE", "   1. Fill only the tabs you need (Topics, MCQs, Scenario MCQs, Short Questions, Long Questions). Empty or deleted tabs are skipped.",
+        "   2. Topics tab: one row per topic. Topic Number (like 1.1) and Topic Name are required. Description and YouTube Link are optional.",
+        "   3. Question tabs: write the topic in the Topic column, as its number (1.1) or its name. Write it once: empty cells use the topic above.",
+        "   4. Upload this file in Question Bank > Bulk upload > Chapter pack.", "", ...COLOUR_GUIDE, "", ...LEVELS_GUIDE, "", "NOTES", ...COMMON_GUIDE.map((l) => `   ${l}`),
+        "   Tip: if Excel turns the topic number 1.10 into 1.1, write the topic's name in the Topic column, or format the column as Text."],
+    zip: ["CHAPTER PACK AS SEPARATE FILES (one file for each kind of question)", "",
+        "HOW TO USE", "   1. Fill only the files you need: 1 Topics, 2 MCQs, 3 Scenario MCQs, 4 Short Questions, 5 Long Questions. Delete the rest.",
+        "   2. In each question file write the topic in the Topic column (number like 1.1, or name). Empty cells use the topic above.",
+        "   3. Upload the ZIP (or the Excel files together) in Question Bank > Bulk upload > Chapter pack.", "", ...COLOUR_GUIDE, "", ...LEVELS_GUIDE, "", "NOTES", ...COMMON_GUIDE.map((l) => `   ${l}`)],
+    topicfiles: ["ONE FILE PER TOPIC: separate MCQ / scenario / short / long files for every topic", "",
+        "HOW TO USE", "   1. The topic is the NUMBER AT THE START OF THE FILE NAME (for example '7.1.1 MCQs.xlsx'). Do not rename the number.",
+        "   2. There is no Topic column: everything in a file goes to the topic in its name.",
+        "   3. Delete the files you do not need. Fill the rest and upload them together in Question Bank > Bulk upload > Many files.", "", ...COLOUR_GUIDE, "", ...LEVELS_GUIDE, "", "NOTES", ...COMMON_GUIDE.map((l) => `   ${l}`)],
+    single: ["ONE FILE: one type of question for one topic", "",
+        "HOW TO USE", "   1. Choose the topic and the question type on the upload screen first. Everything in this file goes to that topic.",
+        "   2. Fill the rows below the headings and upload the file. There is no Topic column.", "", ...COLOUR_GUIDE, "", ...LEVELS_GUIDE, "", "NOTES", ...COMMON_GUIDE.map((l) => `   ${l}`)],
+};
+const guideSheet = (which) => ({
+    data: GUIDES[which].map((line, i) => [{ value: line, type: String, ...(i === 0 ? { fontWeight: "bold", fontSize: 14, color: "#3B0764" } : /^[A-Z][A-Z :()/,'\-–a-z]*$/.test(line) && line === line.toUpperCase() && line.trim() ? { fontWeight: "bold", color: "#5B21B6" } : /^COGNITIVE LEVEL/.test(line) ? { fontWeight: "bold", color: "#B45309" } : {}) }]),
+    sheet: "Instructions", columns: [{ width: 140 }],
+});
+const xlsx = (sheets) => writeXlsxFile(sheets).toBuffer();
+const MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+const safeName = (value) => String(value).replace(/[\\/:*?"<>|]+/g, "-").trim();
 
-async function template(format) {
+// format: "workbook" (chapter pack, one file) | "zip" (chapter pack, a file per kind) | "topicfiles" (a file per topic and kind,
+// pre-filled with the chapter's topics) | "single" (one question type: pass kind).
+async function template(format, { topics = [], kind = "standard_mcq" } = {}) {
     if (format === "zip") {
         const zip = new JSZip();
-        for (const { kind, tab, file } of KINDS) zip.file(file, await writeXlsxFile([{ ...sheetData(kind), sheet: tab }]).toBuffer());
-        zip.file("READ ME.txt", GUIDE.join("\r\n"));
+        for (const { kind: k, tab, file } of KINDS) zip.file(file, await xlsx([guideSheet("zip"), { ...sheetData(k), sheet: tab }]));
+        zip.file("READ ME.txt", GUIDES.zip.join("\r\n"));
         return { buffer: await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" }), name: "chapter-pack-files.zip", type: "application/zip" };
     }
-    const buffer = await writeXlsxFile([guideSheet(), ...KINDS.map(({ kind, tab }) => ({ ...sheetData(kind), sheet: tab }))]).toBuffer();
-    return { buffer, name: "chapter-pack.xlsx", type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" };
+    if (format === "topicfiles") {
+        const zip = new JSZip();
+        const list = topics.length ? topics : [{ topicNumber: "1.1", name: "Example topic" }];
+        for (const topic of list) {
+            const number = safeName(topic.topicNumber || "1.1");
+            for (const [k, label] of [["standard_mcq", "MCQs"], ["scenario_mcq", "Scenario MCQs"], ["short_question", "Short Questions"], ["long_question", "Long Questions"]]) {
+                zip.file(`${number} ${label}.xlsx`, await xlsx([{ ...sheetData(k, { withTopic: false }), sheet: `${number} ${label}`.slice(0, 31) }, guideSheet("topicfiles")]));
+            }
+        }
+        return { buffer: await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" }), name: "topic-files.zip", type: "application/zip" };
+    }
+    if (format === "single") {
+        const spec = KINDS.find((k) => k.kind === kind) || KINDS[1];
+        return { buffer: await xlsx([{ ...sheetData(spec.kind, { withTopic: false }), sheet: spec.tab }, guideSheet("single")]), name: `${spec.kind}-import-template.xlsx`, type: MIME };
+    }
+    return { buffer: await xlsx([guideSheet("workbook"), ...KINDS.map(({ kind: k, tab }) => ({ ...sheetData(k), sheet: tab }))]), name: "chapter-pack.xlsx", type: MIME };
 }
 
 module.exports = { run, template, kindFromName, kindFromHeaders, readQuestionRows, findHeader, letterOf, KINDS };
